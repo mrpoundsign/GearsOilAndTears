@@ -3,11 +3,15 @@ import {
   FEEDBACK_LOOP_RADIUS,
   buildLightningPoints,
   clampNameplatePosition,
+  computeBumpVector,
   computeShortestAngle,
   formatActionTag,
   getFeedbackLoopDiamondTiles,
   isOutOfBounds,
+  renderCheckpointPopMarkup,
   renderFeedbackLoopElectricMarkup,
+  renderPowerUpEnergyMarkup,
+  renderWallBumpSparksMarkup,
   shouldTriggerFeedbackLoopElectric,
 } from "./board-animator";
 import type { RobotRenderState } from "./svg-board";
@@ -153,7 +157,7 @@ describe("board-animator helpers", () => {
     };
     const actor: RobotRenderState = {
       id: 1, name: "Emitter", color_id: 0, is_bot: false, x: 5, y: 5, dir: "E",
-      energy: 0, next_checkpoint: 1, rebooting: false, faults_count: 0, turn_order: 1,
+      energy: 0, next_checkpoint: 1, rebooting: false, shutdown: false, faults_count: 0, turn_order: 1,
     };
     const nearHit: RobotRenderState = { ...actor, id: 2, name: "Near", x: 8, y: 5 }; // dist = 3 (HIT)
     const tooFar: RobotRenderState = { ...actor, id: 3, name: "Far", x: 9, y: 5 }; // dist = 4 (SAFE)
@@ -168,5 +172,25 @@ describe("board-animator helpers", () => {
     expect((markup.match(/class="fx-lightning-strike-core"/g) ?? []).length).toBe(1);
     expect((markup.match(/class="fx-glitch-pop"/g) ?? []).length).toBe(1);
     expect(markup).toContain("+1 GLITCH");
+  });
+
+  it("renders wall bump sparks, power-up energy motes, and checkpoint popups", () => {
+    expect(computeBumpVector("N", "move1", "Nova tries Move 1 but is blocked.")).toEqual({ dx: 0, dy: -1 });
+    expect(computeBumpVector("E", "backup", "Nova tries Back Up but is blocked.")).toEqual({ dx: -1, dy: 0 });
+    expect(computeBumpVector("E", "short_circuit", "Nova backs up 1, hits wall.")).toEqual({ dx: -1, dy: 0 });
+
+    const sparks = renderWallBumpSparksMarkup(100, 100, 1, 0);
+    expect(sparks).toContain('class="fx-wall-spark"');
+    expect((sparks.match(/<line /g) ?? []).length).toBe(3);
+
+    const energy = renderPowerUpEnergyMarkup(120, 140);
+    expect((energy.match(/class="fx-energy-mote"/g) ?? []).length).toBe(3);
+    expect(energy).toContain('class="fx-energy-halo"');
+    expect(energy).toContain('class="fx-energy-pop"');
+    expect(energy).toContain("+1E");
+
+    const cp = renderCheckpointPopMarkup(200, 180);
+    expect(cp).toContain('class="fx-cp-pop"');
+    expect(cp).toContain("CP ✓");
   });
 });

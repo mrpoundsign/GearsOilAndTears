@@ -15,7 +15,7 @@ All bundled sound effects in `web/public/sfx/` are **CC0 1.0 Universal (Public D
 
 ## Bundled Sound Effect Mapping
 
-Format: **Ogg Vorbis** (`.ogg`, MIME type `audio/ogg`), 14 cues, **151.0 KB** total (154,599 bytes). Machine-readable catalog: [`web/public/sfx/credits.json`](web/public/sfx/credits.json).
+Format: **Ogg Vorbis** (`.ogg`, MIME type `audio/ogg`), 15 cues, **158.1 KB** total (161,878 bytes). Machine-readable catalog: [`web/public/sfx/credits.json`](web/public/sfx/credits.json).
 
 | Cue ID | Label | Bundled File | Bytes | Pack ID | Original File |
 |---|---|---|---:|---|---|
@@ -33,8 +33,11 @@ Format: **Ogg Vorbis** (`.ogg`, MIME type `audio/ogg`), 14 cues, **151.0 KB** to
 | `energy` | Energy / Purge | `energy.ogg` | 9,043 | `kenney-digital-audio` | `powerUp3.ogg` |
 | `checkpoint` | Checkpoint | `checkpoint.ogg` | 8,082 | `kenney-digital-audio` | `threeTone2.ogg` |
 | `win` | Match Winner | `win.ogg` | 14,169 | `kenney-interface-sounds` | `confirmation_002.ogg` |
+| `wall_bump` | Wall Bump Clunk | `wall_bump.ogg` | 7,279 | `kenney-impact-sounds` | `impactMetal_heavy_001.ogg` |
 
 ## Original Project Assets
 
-- **Arena, Robot, Card & QR SVGs** — *GOAT (Gears, Oil And Tears)* (procedural geometric vector graphics, zero external images).
-- **Round Order & Rules Engine** — *GOAT (Gears, Oil And Tears)* (written in Blood and TypeScript).
+All original GOAT source code, rules engine, and procedural SVG graphics are licensed under the **Apache License, Version 2.0** ([`LICENSE`](LICENSE)).
+
+- **Arena, Robot, Card & QR SVGs** — *GOAT (Gears, Oil And Tears)* (procedural geometric vector graphics, zero external images; Apache-2.0).
+- **Round Order & Rules Engine** — *GOAT (Gears, Oil And Tears)* (written in Blood and TypeScript; Apache-2.0).

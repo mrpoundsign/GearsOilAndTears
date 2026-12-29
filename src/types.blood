@@ -103,6 +103,7 @@ pub struct Robot {
     pub energy: u64
     pub next_checkpoint: u64
     pub rebooting: bool
+    pub shutdown: bool = false
 }
 
 // A human or bot player inside a GameRoom.
@@ -136,6 +137,7 @@ pub struct RobotSnap {
     pub rebooting: bool
     pub faults_count: u64
     pub turn_order: u64 = 0
+    pub shutdown: bool = false
 }
 
 // Laser beam segment captured inside a StepEvent.
@@ -185,6 +187,7 @@ pub struct GameRoom {
     pub custom_board: Option<Board> = .None
     pub host_last_seen_sec: i64 = 0
     pub abandoned_reason: str = ""
+    pub turn_order_ids: Vec<u64> = []
 }
 
 // ============================================================
@@ -270,6 +273,7 @@ pub struct PlayerPublicView {
     pub discard_count: u64
     pub faults_count: u64
     pub turn_order: u64 = 0
+    pub shutdown: bool = false
 }
 
 @derive(std.Json)
@@ -283,6 +287,7 @@ pub struct RobotSnapView {
     pub rebooting: bool
     pub faults_count: u64
     pub turn_order: u64 = 0
+    pub shutdown: bool = false
 }
 
 @derive(std.Json)
@@ -422,6 +427,11 @@ pub struct RematchReq {
 
 @derive(std.Json)
 pub struct LeaveReq {
+    pub token: str
+}
+
+@derive(std.Json)
+pub struct ShutdownReq {
     pub token: str
 }
 

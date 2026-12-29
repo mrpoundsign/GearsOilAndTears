@@ -235,6 +235,15 @@ export class ArenaApiClient {
     });
   }
 
+  public powerDown(code: string, token: string): Promise<ClientGameView> {
+    const cleanCode = encodeURIComponent(code.trim().toUpperCase());
+    return this.requestJson<ClientGameView>(`/api/games/${cleanCode}/shutdown`, {
+      method: "POST",
+      headers: { "X-Player-Token": token },
+      body: JSON.stringify({ token }),
+    });
+  }
+
   public listCustomMaps(
     query = "",
     sort: "votes" | "plays" | "newest" = "votes",

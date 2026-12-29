@@ -1,4 +1,5 @@
 import { getAnimationDurations, type PlaybackSpeed } from "./rules-helpers";
+import { isWallBumpEvent } from "./sound";
 import {
   BOARD_PAD,
   TILE_SIZE,
@@ -92,7 +93,7 @@ export function formatActionTag(
       return "Bonus";
     }
     case "priority":
-      return "Priority";
+      return "Turn Order";
     case "cleanup":
       return "Cleanup";
   }
@@ -307,6 +308,85 @@ export function renderFeedbackLoopElectricMarkup(
   ].join("");
 }
 
+export function computeBumpVector(
+  dir: Dir,
+  cardKind: string,
+  message: string,
+): { dx: number; dy: number } {
+  let dx = 0;
+  let dy = 0;
+  if (dir === "N") dy = -1;
+  else if (dir === "S") dy = 1;
+  else if (dir === "E") dx = 1;
+  else if (dir === "W") dx = -1;
+  const reverse = cardKind === "backup" || message.toLowerCase().includes("backs up");
+  return reverse
+    ? { dx: dx === 0 ? 0 : -dx, dy: dy === 0 ? 0 : -dy }
+    : { dx, dy };
+}
+
+export function renderWallBumpSparksMarkup(
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): string {
+  const ix = cx + dx * 28;
+  const iy = cy + dy * 28;
+  const px = -dy;
+  const py = dx;
+  return [
+    `<g transform="translate(${ix} ${iy})">`,
+    `<g class="fx-wall-spark">`,
+    `<circle cx="0" cy="0" r="8" fill="none" stroke="#fde68a" stroke-width="2.2" opacity="0.9"/>`,
+    `<line x1="${(-dx * 3).toFixed(1)}" y1="${(-dy * 3).toFixed(1)}" x2="${(-dx * 15).toFixed(1)}" y2="${(-dy * 15).toFixed(1)}" stroke="#fef3c7" stroke-width="2.4" stroke-linecap="round"/>`,
+    `<line x1="${(px * 4).toFixed(1)}" y1="${(py * 4).toFixed(1)}" x2="${(px * 13 - dx * 10).toFixed(1)}" y2="${(py * 13 - dy * 10).toFixed(1)}" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round"/>`,
+    `<line x1="${(-px * 4).toFixed(1)}" y1="${(-py * 4).toFixed(1)}" x2="${(-px * 13 - dx * 10).toFixed(1)}" y2="${(-py * 13 - dy * 10).toFixed(1)}" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round"/>`,
+    `</g>`,
+    `</g>`,
+  ].join("");
+}
+
+export function renderPowerUpEnergyMarkup(cx: number, cy: number): string {
+  const offsets: ReadonlyArray<[number, number, number]> = [
+    [-26, -18, 0],
+    [28, -14, 70],
+    [0, -32, 140],
+  ];
+  const motes = offsets
+    .map(
+      ([ox, oy, delay]) =>
+        `<circle class="fx-energy-mote" cx="${cx}" cy="${cy}" r="5.2" fill="#6ee7b7" stroke="#10b981" stroke-width="1.6" style="--mote-ox:${ox}px;--mote-oy:${oy}px;animation-delay:${delay}ms"/>`,
+    )
+    .join("");
+  return [
+    `<g class="fx-energy-burst">`,
+    `<circle class="fx-energy-halo" cx="${cx}" cy="${cy}" r="25" fill="rgba(16,185,129,0.16)" stroke="#10b981" stroke-width="3.2"/>`,
+    motes,
+    `<g transform="translate(${cx} ${Math.max(16, cy - 34)})">`,
+    `<g class="fx-energy-pop">`,
+    `<rect x="-22" y="-10" width="44" height="20" rx="10" fill="#064e3b" stroke="#6ee7b7" stroke-width="1.6"/>`,
+    `<text x="0" y="0.5" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, monospace" font-size="10" font-weight="900" fill="#ecfdf5">+1E</text>`,
+    `</g>`,
+    `</g>`,
+    `</g>`,
+  ].join("");
+}
+
+export function renderCheckpointPopMarkup(cx: number, cy: number): string {
+  return [
+    `<g class="fx-cp-burst">`,
+    `<circle class="fx-ring-expand" cx="${cx}" cy="${cy}" r="24" fill="none" stroke="#f59e0b" stroke-width="4.2"/>`,
+    `<g transform="translate(${cx} ${Math.max(16, cy - 34)})">`,
+    `<g class="fx-cp-pop">`,
+    `<rect x="-24" y="-10" width="48" height="20" rx="10" fill="#451a03" stroke="#fde68a" stroke-width="1.6"/>`,
+    `<text x="0" y="0.5" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, monospace" font-size="9.8" font-weight="900" fill="#fef3c7">CP ✓</text>`,
+    `</g>`,
+    `</g>`,
+    `</g>`,
+  ].join("");
+}
+
 export function shouldTriggerFeedbackLoopElectric(ev: StepEventView | null): boolean {
   return ev !== null && ev.sub_step === "card" && ev.card_kind === "feedback_loop";
 }
@@ -495,13 +575,62 @@ export class BoardAnimator {
 
     if (ev.sub_step === "energy_checkpoint") {
       for (const r of robots) {
-        if (!gainedEnergyIds.has(r.id) && !advancedCpIds.has(r.id)) continue;
         const cx = pad + r.x * TILE_SIZE + TILE_SIZE / 2;
         const cy = pad + r.y * TILE_SIZE + TILE_SIZE / 2;
-        const color = advancedCpIds.has(r.id) ? "#f59e0b" : "#10b981";
-        parts.push(
-          `<circle class="fx-ring-expand" cx="${cx}" cy="${cy}" r="22" fill="none" stroke="${color}" stroke-width="4"/>`,
-        );
+        if (gainedEnergyIds.has(r.id)) {
+          parts.push(renderPowerUpEnergyMarkup(cx, cy));
+        }
+        if (advancedCpIds.has(r.id)) {
+          parts.push(renderCheckpointPopMarkup(cx, cy));
+        }
+      }
+    }
+
+    if (ev.sub_step === "card" && ev.card_kind === "power_up") {
+      const actor = robots.find((r) => r.id === ev.actor_id);
+      if (actor) {
+        const cx = pad + actor.x * TILE_SIZE + TILE_SIZE / 2;
+        const cy = pad + actor.y * TILE_SIZE + TILE_SIZE / 2;
+        parts.push(renderPowerUpEnergyMarkup(cx, cy));
+      }
+    }
+
+    if (isWallBumpEvent(ev)) {
+      const actor = robots.find((r) => r.id === ev.actor_id);
+      if (actor) {
+        const cx = pad + actor.x * TILE_SIZE + TILE_SIZE / 2;
+        const cy = pad + actor.y * TILE_SIZE + TILE_SIZE / 2;
+        const vec = computeBumpVector(actor.dir, ev.card_kind, ev.message);
+        parts.push(renderWallBumpSparksMarkup(cx, cy, vec.dx, vec.dy));
+      }
+    }
+
+    if (ev.sub_step === "card") {
+      const actor = robots.find((r) => r.id === ev.actor_id);
+      if (actor) {
+        const prev = this.tracked.get(actor.id);
+        if (prev && Math.abs(actor.x - prev.x) + Math.abs(actor.y - prev.y) >= 2) {
+          const x1 = pad + prev.x * TILE_SIZE + TILE_SIZE / 2;
+          const y1 = pad + prev.y * TILE_SIZE + TILE_SIZE / 2;
+          const x2 = pad + actor.x * TILE_SIZE + TILE_SIZE / 2;
+          const y2 = pad + actor.y * TILE_SIZE + TILE_SIZE / 2;
+          parts.push(
+            `<line class="fx-move-trail" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-dasharray="10 10"/>`,
+          );
+        }
+      }
+      if (changedIds.size > 1) {
+        for (const r of robots) {
+          if (r.id === ev.actor_id || !changedIds.has(r.id)) continue;
+          const prev = this.tracked.get(r.id);
+          if (prev && (prev.x !== r.x || prev.y !== r.y)) {
+            const cx = pad + r.x * TILE_SIZE + TILE_SIZE / 2;
+            const cy = pad + r.y * TILE_SIZE + TILE_SIZE / 2;
+            parts.push(
+              `<circle class="fx-push-ripple" cx="${cx}" cy="${cy}" r="22" fill="none" stroke="#94a3b8" stroke-width="3"/>`,
+            );
+          }
+        }
       }
     }
 
@@ -611,10 +740,14 @@ export class BoardAnimator {
           `<circle class="halo-self" cx="32" cy="32" r="28" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5 3" opacity="0.85"/>`,
           `<circle class="halo-actor" cx="32" cy="32" r="30.5" fill="none" stroke="#fef08a" stroke-width="2.8"/>`,
           `<circle class="halo-reboot" cx="32" cy="32" r="26" fill="rgba(244,63,94,0.18)" stroke="#f43f5e" stroke-width="2.4" stroke-dasharray="4 3"/>`,
+          `<circle class="halo-shutdown" cx="32" cy="32" r="26" fill="rgba(100,116,139,0.14)" stroke="#64748b" stroke-width="2.2" stroke-dasharray="4 3"/>`,
+          `<g class="robot-bump-wrap">`,
           `<g class="robot-body robot-body-animated">${renderRobotBodyMarkup(r.color_id, r.rebooting)}</g>`,
           `<g class="robot-center-badge">${renderRobotBadgeCenter(r.name, r.color_id)}</g>`,
           `<g class="robot-order-slot">${renderTurnOrderBadgeMarkup(r.turn_order, prominentTurnOrder)}</g>`,
+          `</g>`,
           `<text class="reboot-tag" x="32" y="59" text-anchor="middle" font-family="ui-monospace, monospace" font-size="7.5" font-weight="900" fill="#fda4af">REBOOT</text>`,
+          `<text class="shutdown-tag" x="32" y="59" text-anchor="middle" font-family="ui-monospace, monospace" font-size="7.2" font-weight="900" fill="#93c5fd">PWR OFF</text>`,
         ].join("");
         robotsLayer.appendChild(token);
       }
@@ -634,16 +767,31 @@ export class BoardAnimator {
 
       const titleEl = token.querySelector("title");
       if (titleEl) {
-        titleEl.textContent = `${r.name}${r.is_bot ? " (Bot)" : ""} — CP ${r.next_checkpoint}, Energy ${r.energy}, Faults ${r.faults_count}${r.turn_order > 0 ? `, Move #${r.turn_order}` : ""}`;
+        titleEl.textContent = `${r.name}${r.is_bot ? " (Bot)" : ""} — CP ${r.next_checkpoint}, Energy ${r.energy}, Faults ${r.faults_count}${r.shutdown ? ", Powered Down" : r.turn_order > 0 ? `, Move #${r.turn_order}` : ""}`;
       }
 
       const isActor = event !== null && event.actor_id === r.id;
       const isRevealActor = event?.sub_step === "card_reveal" && isActor;
+      const isBumping = isWallBumpEvent(event) && isActor;
       token.classList.toggle("is-self", r.id === selfId);
       token.classList.toggle("is-actor", isActor);
       token.classList.toggle("is-reveal-actor", isRevealActor);
       token.classList.toggle("is-rebooting", r.rebooting);
+      token.classList.toggle("is-shutdown", r.shutdown && !r.rebooting);
       token.classList.toggle("is-falling", isFalling);
+
+      if (isBumping && event) {
+        const vec = computeBumpVector(r.dir, event.card_kind, event.message);
+        token.style.setProperty("--bump-dx", `${vec.dx * 10}px`);
+        token.style.setProperty("--bump-dy", `${vec.dy * 10}px`);
+        if (eventKey !== this.lastEventKey) {
+          token.classList.remove("is-bumping");
+          void token.getBoundingClientRect();
+          token.classList.add("is-bumping");
+        }
+      } else if (eventKey !== this.lastEventKey) {
+        token.classList.remove("is-bumping");
+      }
 
       if (warpToReboot) {
         token.classList.remove("is-reboot-warp");

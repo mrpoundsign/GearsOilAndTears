@@ -211,8 +211,8 @@ pub fn validate_and_build_board(payload: CustomMapPayload, id: str) -> Result<(B
         }
     }
 
-    if antenna_count != 1 {
-        return .Err("Map must have exactly 1 Priority Antenna")
+    if antenna_count > 1 {
+        return .Err("Map may have at most 1 Priority Antenna")
     }
     if reboot_count != 1 {
         return .Err("Map must have exactly 1 Reboot Pad")

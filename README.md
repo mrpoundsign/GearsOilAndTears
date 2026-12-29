@@ -14,7 +14,7 @@ Program five moves in secret, lock in your sequence, and watch every robot clash
 
 Each round executes 5 registers (`1` through `5`) in strict deterministic order:
 
-1. **Priority** — Determine active turn order by shortest distance to the Priority Antenna (ties broken clockwise / by player order).
+1. **Turn Order** — Starts with a random pilot order and rotates who goes `#1 FIRST` each round.
 2. **Card** — Resolve each active robot's programmed register card in priority order.
 3. **Express Conveyor** — Move robots on express belts 1 space (then resolve belt rotations).
 4. **All Conveyor** — Move robots on both express and standard belts 1 space (then resolve belt rotations).
@@ -35,6 +35,8 @@ Taking laser damage or factory hazards draws from a shared, shuffled **42-card M
 - **Feedback Loop** (`feedback_loop`): Every other active robot within a 3-tile diamond (Manhattan distance ≤ 3) takes 1 Glitch card into discard; return to the Fault supply and execute the top card of your programming deck.
 
 Any Fault card in your hand must be programmed (up to 5) unless you spend Energy on **Purge Fault (1E)** to return it to the Fault supply.
+
+- **Shutdown (Power Down)**: Instead of programming 5 cards, power down your robot for the round to skip card actions and **clear all Fault cards and jammed Short Circuits** back into the Fault supply.
 
 ### Optional Sabotage Mode
 
@@ -65,10 +67,14 @@ GOAT supports a shared Big Screen / Stream display paired with private Phone / S
 
 ## Sound Effects & Licenses
 
-GOAT bundles 14 compact **Ogg Vorbis** (`.ogg`, `151.0 KB` total) sound effects sourced from **Kenney** packs under **CC0 1.0 Universal** (Public Domain). All arena, robot, card, and QR graphics are original procedural SVGs.
+GOAT bundles 15 compact **Ogg Vorbis** (`.ogg`, `158.1 KB` total) sound effects sourced from **Kenney** packs under **CC0 1.0 Universal** (Public Domain). All arena, robot, card, and QR graphics are original procedural SVGs.
 
 - Machine-readable catalog: [`web/public/sfx/credits.json`](web/public/sfx/credits.json)
 - Full pack sources, license links, and file mapping: [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
+
+## License
+
+GOAT source code, rules engine, and original SVG graphics are licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE). Third-party CC0 sound effects are documented in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
 
 ## Build & Run
 

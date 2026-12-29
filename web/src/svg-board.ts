@@ -32,6 +32,7 @@ export interface RobotRenderState {
   energy: number;
   next_checkpoint: number;
   rebooting: boolean;
+  shutdown: boolean;
   faults_count: number;
   turn_order: number;
 }
@@ -70,6 +71,7 @@ export function mergeRobotStates(
         energy: p.energy,
         next_checkpoint: p.next_checkpoint,
         rebooting: p.rebooting,
+        shutdown: p.shutdown === true,
         faults_count: p.faults_count,
         turn_order: p.turn_order ?? 0,
       };
@@ -85,6 +87,7 @@ export function mergeRobotStates(
       energy: snap.energy,
       next_checkpoint: snap.next_checkpoint,
       rebooting: snap.rebooting,
+      shutdown: snap.shutdown === true,
       faults_count: snap.faults_count,
       turn_order: snap.turn_order ?? p.turn_order ?? 0,
     };
@@ -422,18 +425,25 @@ function renderRobot(
   }
   if (robot.rebooting) {
     halos.push(`<circle cx="32" cy="32" r="26" fill="rgba(244,63,94,0.18)" stroke="#f43f5e" stroke-width="2.4" stroke-dasharray="4 3"/>`);
+  } else if (robot.shutdown) {
+    halos.push(`<circle cx="32" cy="32" r="26" fill="rgba(56,189,248,0.10)" stroke="#64748b" stroke-width="2.2" stroke-dasharray="4 3"/>`);
   }
 
+  const cls = ["robot-token"];
+  if (robot.shutdown && !robot.rebooting) cls.push("is-shutdown");
+
   return [
-    `<g transform="translate(${tx} ${ty})" class="robot-token" data-robot-id="${robot.id}">`,
-    `<title>${escapeHtml(robot.name)}${robot.is_bot ? " (Bot)" : ""} — CP ${robot.next_checkpoint}, Energy ${robot.energy}, Faults ${robot.faults_count}${robot.turn_order > 0 ? `, Move #${robot.turn_order}` : ""}</title>`,
+    `<g transform="translate(${tx} ${ty})" class="${cls.join(" ")}" data-robot-id="${robot.id}">`,
+    `<title>${escapeHtml(robot.name)}${robot.is_bot ? " (Bot)" : ""} — CP ${robot.next_checkpoint}, Energy ${robot.energy}, Faults ${robot.faults_count}${robot.shutdown ? ", Powered Down" : robot.turn_order > 0 ? `, Move #${robot.turn_order}` : ""}</title>`,
     halos.join(""),
     `<g class="robot-body" transform="rotate(${deg} 32 32)">${renderRobotBodyMarkup(robot.color_id, robot.rebooting)}</g>`,
     renderRobotBadgeCenter(robot.name, robot.color_id),
     renderTurnOrderBadgeMarkup(robot.turn_order, true),
     robot.rebooting
       ? `<text x="32" y="59" text-anchor="middle" font-family="ui-monospace, monospace" font-size="7.5" font-weight="900" fill="#fda4af">REBOOT</text>`
-      : "",
+      : robot.shutdown
+        ? `<text x="32" y="59" text-anchor="middle" font-family="ui-monospace, monospace" font-size="7.2" font-weight="900" fill="#93c5fd">PWR OFF</text>`
+        : "",
     `</g>`,
   ].join("");
 }

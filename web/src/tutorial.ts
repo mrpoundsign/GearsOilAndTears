@@ -276,7 +276,7 @@ export const TUTORIAL_SLIDES: readonly TutorialSlide[] = [
       "Landing on Energy Pads grants +1 Energy to purge Faults, overclock your hand, or sabotage rivals.",
       "You can push other robots — and they can push you into pits, belts, or lasers!",
     ],
-    tip: "Closer to the Priority Antenna acts first each register (ties break clockwise from the antenna arrow).",
+    tip: "Turn order starts randomized on Round 1 and rotates who goes #1 FIRST each new round.",
   },
   {
     id: "program",
@@ -298,7 +298,7 @@ export const TUTORIAL_SLIDES: readonly TutorialSlide[] = [
     diagramSvg: renderRoundOrderDiagramSvg(),
     bullets: [
       "Phase 1 (Programming): All players quietly build their 5-card program.",
-      "Phase 2 (Activation): Repeat R1 through R5 — 2.1 Priority → 2.2 Cards → 2.3a/b Conveyors → 2.4 Pushers → 2.5 Gears → 2.6a/b Lasers → 2.7 Energy & CP.",
+      "Phase 2 (Activation): Repeat R1 through R5 — 2.1 Turn Order → 2.2 Cards → 2.3a/b Conveyors → 2.4 Pushers → 2.5 Gears → 2.6a/b Lasers → 2.7 Energy & CP.",
       "Express (blue) belts move TWICE per register (2.3a alone, then 2.3b with standard belts).",
       "Phase 3 (Cleanup): Discard played & unplayed cards, clear Reboot status, and deal the next round.",
     ],
@@ -315,7 +315,7 @@ export const TUTORIAL_SLIDES: readonly TutorialSlide[] = [
       "Reboot Fault triggers an immediate Reboot: clear remaining registers, warp to the Reboot Pad, and draw 2 Faults.",
       "Feedback Loop arcs +1 Glitch to every active robot within a 3-tile diamond and executes your top card.",
     ],
-    tip: "Any Fault cards in your hand MUST be slotted! Spend 1 Energy to Purge Fault (or clear a jammed Short Circuit).",
+    tip: "Overwhelmed by Faults? Click Power Down (Shutdown) during Programming to clear ALL Faults and sit out one round!",
   },
   {
     id: "modes",

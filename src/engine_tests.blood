@@ -59,25 +59,41 @@ priv fn find_first_event(events: Vec<StepEvent>, reg: u64, sub: str) -> Option<u
     .None
 }
 
-test "priority ordering by distance and clockwise tie-break" {
-    // Assembly Line antenna is at (0, 9) facing N.
-    let b_opt = get_board("assembly_line")
-    assert(b_opt is .Some(_))
-    let .Some(b) = b_opt else { return }
-
-    // p1 at (2, 9): dist 2, frame=(0, 2) -> q=1 (right of N).
-    // p2 at (0, 7): dist 2, frame=(2, 0) -> q=0 (straight N, wins tie-break!).
-    // p3 at (1, 9): dist 1 (closest overall!).
-    let p1 = make_test_player(1, "Right", 2, 9, .N)
-    let p2 = make_test_player(2, "Ahead", 0, 7, .N)
-    let p3 = make_test_player(3, "Close", 1, 9, .N)
+test "rotating turn order advances first player each round and skips rebooting or shutdown" {
+    let p1 = make_test_player(10, "A", 2, 9, .N)
+    let p2 = make_test_player(20, "B", 3, 9, .N)
+    let p3 = make_test_player(30, "C", 4, 9, .N)
     let room = make_test_room("assembly_line", [p1, p2, p3])
+    room.turn_order_ids = [10, 20, 30]
 
-    let order = compute_priority_order(room, b)
-    assert(order.len() == 3)
-    assert(order[0] == 2) // Close (dist 1)
-    assert(order[1] == 1) // Ahead (dist 2, straight N)
-    assert(order[2] == 0) // Right (dist 2, East)
+    // Round 1: [A, B, C]
+    room.round = 1
+    let o1 = compute_priority_order(room)
+    assert(o1.len() == 3 && o1[0] == 0 && o1[1] == 1 && o1[2] == 2)
+
+    // Round 2: [B, C, A]
+    room.round = 2
+    let o2 = compute_priority_order(room)
+    assert(o2.len() == 3 && o2[0] == 1 && o2[1] == 2 && o2[2] == 0)
+
+    // Round 3: [C, A, B]
+    room.round = 3
+    let o3 = compute_priority_order(room)
+    assert(o3.len() == 3 && o3[0] == 2 && o3[1] == 0 && o3[2] == 1)
+
+    // Round 4: wraps back to [A, B, C]
+    room.round = 4
+    let o4 = compute_priority_order(room)
+    assert(o4.len() == 3 && o4[0] == 0 && o4[1] == 1 && o4[2] == 2)
+
+    // Rebooting and shut-down robots are skipped (get turn_order 0).
+    room.round = 1
+    room.players[1].robot.rebooting = true
+    room.players[2].robot.shutdown = true
+    let o5 = compute_priority_order(room)
+    assert(o5.len() == 1 && o5[0] == 0)
+    let ranks = compute_turn_order_ranks(room)
+    assert(ranks[0] == 1 && ranks[1] == 0 && ranks[2] == 0)
 }
 
 test "movement walls and chain pushing" {
@@ -541,26 +557,30 @@ test "curved conveyor rotates only on perpendicular entry" {
     assert(room.players[3].robot.dir is .E)
 }
 
-test "compute_turn_order_ranks returns 1-based ranks and 0 for lobby or rebooting" {
-    // Assembly Line antenna is at (0, 9) facing N.
-    let p1 = make_test_player(1, "Right", 2, 9, .N)   // dist 2, East -> rank 2
-    let p2 = make_test_player(2, "Ahead", 0, 7, .N)   // dist 2, straight N -> rank 1 (wait: p3 closer!)
-    let p3 = make_test_player(3, "Close", 1, 9, .N)   // dist 1 -> rank 1
+test "compute_turn_order_ranks returns rotating 1-based ranks and 0 for lobby, rebooting, or shutdown" {
+    let p1 = make_test_player(1, "Alpha", 2, 9, .N)
+    let p2 = make_test_player(2, "Beta", 3, 9, .N)
+    let p3 = make_test_player(3, "Gamma", 4, 9, .N)
     let p4 = make_test_player(4, "Reboot", 0, 8, .E)
     p4.robot.rebooting = true
+    let p5 = make_test_player(5, "Down", 1, 8, .E)
+    p5.robot.shutdown = true
 
-    let room = make_test_room("assembly_line", [p1, p2, p3, p4])
+    let room = make_test_room("assembly_line", [p1, p2, p3, p4, p5])
+    room.turn_order_ids = [1, 2, 3, 4, 5]
     room.phase = "lobby"
     let lobby_ranks = compute_turn_order_ranks(room)
-    assert(lobby_ranks.len() == 4)
-    assert(lobby_ranks[0] == 0 && lobby_ranks[1] == 0 && lobby_ranks[2] == 0 && lobby_ranks[3] == 0)
+    assert(lobby_ranks.len() == 5)
+    assert(lobby_ranks[0] == 0 && lobby_ranks[1] == 0 && lobby_ranks[2] == 0 && lobby_ranks[3] == 0 && lobby_ranks[4] == 0)
 
     room.phase = "programming"
-    let ranks = compute_turn_order_ranks(room)
-    assert(ranks[2] == 1) // Close (dist 1)
-    assert(ranks[1] == 2) // Ahead (dist 2, straight N)
-    assert(ranks[0] == 3) // Right (dist 2, East)
-    assert(ranks[3] == 0) // Rebooting
+    room.round = 1
+    let r1 = compute_turn_order_ranks(room)
+    assert(r1[0] == 1 && r1[1] == 2 && r1[2] == 3 && r1[3] == 0 && r1[4] == 0)
+
+    room.round = 2
+    let r2 = compute_turn_order_ranks(room)
+    assert(r2[1] == 1 && r2[2] == 2 && r2[0] == 3 && r2[3] == 0 && r2[4] == 0)
 }
 
 test "card_reveal emitted strictly before card with pre-move snapshot" {
@@ -964,4 +984,73 @@ test "engine uses room.custom_board via room_board" {
     execute_round(mut room)
     assert(room.phase == "finished")
     assert(room.winner_id == 1)
+}
+
+test "shutdown robot skips cards and robot lasers, still takes hazards, and boots next round" {
+    let al_opt = get_board("assembly_line")
+    assert(al_opt is .Some(_))
+    let .Some(al) = al_opt else { return }
+
+    // Sleeper is shut down with Faults in deck, hand, discard, and jammed_registers.
+    let sleeper = make_test_player(1, "Sleeper", 2, 6, .E)
+    sleeper.robot.shutdown = true
+    sleeper.deck = [make_card(10, .Glitch), make_card(11, .Move1)]
+    sleeper.hand = [make_card(12, .FeedbackLoop), make_card(13, .TurnLeft)]
+    sleeper.discard = [make_card(14, .RebootFault)]
+    sleeper.jammed_registers = [JammedRegister { register: 2, card: Card { id: 15, kind: .ShortCircuit, priority: 0, variant: 1 } }]
+    sleeper.locked_program = [make_card(16, .PowerUp)] // Must NOT execute!
+
+    let bystander = make_test_player(2, "Bystander", 5, 6, .N)
+    let room = make_test_room("assembly_line", [sleeper, bystander])
+    room.fault_deck = []
+
+    // Clear all faults via purge_all_player_faults.
+    let cleared = purge_all_player_faults(mut room, 0)
+    assert(cleared == 4)
+    assert(room.players[0].faults_count == 0)
+    assert(room.players[0].jammed_registers.is_empty())
+    assert(room.fault_deck.len() == 4)
+
+    // Shut-down robot must NOT fire forward laser at bystander (5, 6).
+    run_robot_lasers(mut room, al, 1)
+    assert(room.players[1].faults_count == 0)
+
+    // Shut-down robot STILL rides conveyor at (2, 6) N -> (2, 5) N.
+    run_conveyors(mut room, al, 1, false)
+    assert(room.players[0].robot.x == 2 && room.players[0].robot.y == 5)
+
+    // Shut-down robot STILL gets hit by board laser at (0, 5) E!
+    run_board_lasers(mut room, al, 1)
+    assert(room.players[0].faults_count == 1)
+
+    // Full round: skips cards (energy stays 0), boots back up (shutdown == false) after cleanup.
+    room.players[0].robot.x = 3
+    room.players[0].robot.y = 8
+    execute_round(mut room)
+    assert(room.players[0].robot.energy == 0)
+    assert(!room.players[0].robot.shutdown)
+    // Verify shutdown=true was captured in round snapshots.
+    assert(room.last_round_events[0].robots[0].shutdown)
+}
+
+test "wall collision emits hits wall or blocked narration without firing on pit fall" {
+    // 1. Move 2 on Assembly Line from (3, 5) E -> steps to (4, 5), blocked by wall on (4, 5) E!
+    let p1 = make_test_player(1, "Bonker", 3, 5, .E)
+    p1.locked_program = [make_card(1, .Move2)]
+    let r1 = make_test_room("assembly_line", [p1])
+    execute_round(mut r1)
+    assert(r1.players[0].robot.x == 4 && r1.players[0].robot.y == 5)
+    let card_opt = find_first_event(r1.last_round_events, 1, "card")
+    assert(card_opt is .Some(_))
+    let .Some(ci) = card_opt else { return }
+    assert(r1.last_round_events[ci].message.contains("hits wall"))
+
+    // 2. Move 2 into a pit from (2, 0) W -> steps into (1, 0) then pit (0, 0), must NOT say "hits wall"!
+    let p2 = make_test_player(1, "Diver", 2, 0, .W)
+    p2.locked_program = [make_card(2, .Move2)]
+    let r2 = make_test_room("assembly_line", [p2])
+    execute_round(mut r2)
+    for i in 0..r2.last_round_events.len() {
+        assert(!r2.last_round_events[i].message.contains("hits wall"))
+    }
 }

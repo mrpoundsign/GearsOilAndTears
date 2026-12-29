@@ -155,18 +155,28 @@
       "pack_id": "kenney-interface-sounds",
       "original_file": "confirmation_002.ogg",
       "bytes": 14169
+    },
+    {
+      "id": "wall_bump",
+      "file": "wall_bump.ogg",
+      "label": "Wall Bump Clunk",
+      "pack_id": "kenney-impact-sounds",
+      "original_file": "impactMetal_heavy_001.ogg",
+      "bytes": 7279
     }
   ],
   "original_assets": [
     {
       "name": "Arena, Robot, Card & QR SVGs",
       "author": "GOAT (Gears, Oil And Tears)",
-      "notes": "Procedural geometric vector graphics, zero external images."
+      "notes": "Procedural geometric vector graphics, zero external images Licensed under Apache License 2.0 (LICENSE).",
+      "license": "Apache-2.0"
     },
     {
       "name": "Round Order & Rules Engine",
       "author": "GOAT (Gears, Oil And Tears)",
-      "notes": "Written in Blood and TypeScript."
+      "notes": "Written in Blood and TypeScript Licensed under Apache License 2.0 (LICENSE).",
+      "license": "Apache-2.0"
     }
   ]
 }

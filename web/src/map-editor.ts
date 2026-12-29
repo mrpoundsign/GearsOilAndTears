@@ -379,8 +379,8 @@ export function validateCustomMap(payload: CustomMapPayload): string[] {
   if (outOfBoundsTile) {
     errors.push("One or more tiles are outside the arena bounds.");
   }
-  if (antennas !== 1) {
-    errors.push(`Place exactly 1 Priority Antenna (currently ${antennas}).`);
+  if (antennas > 1) {
+    errors.push(`Place at most 1 Priority Antenna (currently ${antennas}).`);
   }
   if (reboots !== 1) {
     errors.push(`Place exactly 1 Reboot Pad (currently ${reboots}).`);

@@ -72,7 +72,16 @@ describe("map-editor", () => {
       ...base,
       tiles: base.tiles.filter((t) => t.kind !== "antenna"),
     };
-    expect(validateCustomMap(noAntenna).some((e) => e.includes("Priority Antenna"))).toBe(
+    expect(validateCustomMap(noAntenna)).toEqual([]);
+
+    const twoAntennas = {
+      ...base,
+      tiles: [
+        ...base.tiles.filter((t) => !(t.x === 3 && t.y === 3)),
+        { x: 3, y: 3, kind: "antenna" as const, dir: "N" as const },
+      ],
+    };
+    expect(validateCustomMap(twoAntennas).some((e) => e.includes("at most 1 Priority Antenna"))).toBe(
       true,
     );
 

@@ -1564,6 +1564,7 @@ select:focus-visible {
   border-color: var(--amber);
   background: rgba(245, 158, 11, 0.16);
   box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.75), 0 0 16px rgba(245, 158, 11, 0.32);
+  animation: execSlotBreath 1.4s ease-in-out infinite;
 }
 
 .register-slot.is-executing .register-label {
@@ -1605,12 +1606,27 @@ select:focus-visible {
   background: transparent;
   cursor: pointer;
   border-radius: 10px;
-  transition: transform 0.12s ease, opacity 0.12s ease, box-shadow 0.12s ease;
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.14s ease,
+    box-shadow 0.16s ease;
   text-align: start;
 }
 
 .card-btn:hover:not(:disabled) {
-  transform: translateY(-3px);
+  transform: translateY(-5px) scale(1.03);
+}
+
+.card-btn:active:not(:disabled) {
+  transform: translateY(-1px) scale(0.97);
+}
+
+.card-slot-in {
+  animation: cardSlotPop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.card-deal-in {
+  animation: cardDealIn 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--deal-delay, 0ms) both;
 }
 
 .card-btn:disabled {
@@ -2113,6 +2129,32 @@ body.obs-mode .board-svg-wrap svg {
   color: #fde68a;
   border-color: rgba(245, 158, 11, 0.45);
   background: var(--amber-dim);
+}
+
+.tag-shutdown {
+  color: #bae6fd;
+  border-color: rgba(100, 116, 139, 0.65);
+  background: rgba(51, 65, 85, 0.55);
+}
+
+.btn-shutdown {
+  border-color: rgba(148, 163, 184, 0.6);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+}
+
+.btn-shutdown:hover:not(:disabled) {
+  border-color: #38bdf8;
+  color: #bae6fd;
+}
+
+.shutdown-locked-card {
+  border-color: rgba(100, 116, 139, 0.68);
+  background: linear-gradient(155deg, rgba(30, 41, 59, 0.65), rgba(15, 23, 42, 0.96));
+}
+
+.shutdown-locked-card h2 {
+  color: #bae6fd;
 }
 
 /* Big Screen Stream Lobby */
@@ -3024,15 +3066,24 @@ body.obs-mode .board-svg-wrap svg {
 .robot-token-animated .halo-self,
 .robot-token-animated .halo-actor,
 .robot-token-animated .halo-reboot,
-.robot-token-animated .reboot-tag {
+.robot-token-animated .halo-shutdown,
+.robot-token-animated .reboot-tag,
+.robot-token-animated .shutdown-tag {
   display: none;
 }
 
 .robot-token-animated.is-self .halo-self,
 .robot-token-animated.is-actor .halo-actor,
 .robot-token-animated.is-rebooting .halo-reboot,
-.robot-token-animated.is-rebooting .reboot-tag {
+.robot-token-animated.is-rebooting .reboot-tag,
+.robot-token-animated.is-shutdown .halo-shutdown,
+.robot-token-animated.is-shutdown .shutdown-tag {
   display: inline;
+}
+
+.robot-token.is-shutdown .robot-body,
+.robot-token-animated.is-shutdown .robot-body {
+  opacity: 0.62;
 }
 
 /* Floating player nameplates */
@@ -3292,8 +3343,102 @@ body.obs-mode .board-svg-wrap svg {
 }
 
 @keyframes cardFlashPop {
-  0% { opacity: 0; transform: translateY(-10px) scale(0.86); }
+  0% { opacity: 0; transform: perspective(600px) rotateX(16deg) translateY(-10px) scale(0.88); }
+  100% { opacity: 1; transform: perspective(600px) rotateX(0deg) translateY(0) scale(1); }
+}
+
+@keyframes cardSlotPop {
+  0% { opacity: 0.4; transform: scale(0.84) translateY(8px); }
+  70% { opacity: 1; transform: scale(1.04) translateY(-2px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes cardDealIn {
+  0% { opacity: 0; transform: translateY(14px) scale(0.92); }
   100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes execSlotBreath {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.65), 0 0 10px rgba(245, 158, 11, 0.25); }
+  50% { box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.95), 0 0 20px rgba(245, 158, 11, 0.48); }
+}
+
+/* Wall bump recoil & sparks */
+.robot-token-animated.is-bumping .robot-bump-wrap {
+  animation: fx-wall-recoil 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes fx-wall-recoil {
+  0% { transform: translate(0, 0); }
+  28% { transform: translate(var(--bump-dx, 0px), var(--bump-dy, 0px)); }
+  62% { transform: translate(calc(var(--bump-dx, 0px) * -0.22), calc(var(--bump-dy, 0px) * -0.22)); }
+  100% { transform: translate(0, 0); }
+}
+
+.fx-wall-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fx-spark-flash calc(var(--anim-fx-ms) * 0.52) ease-out both;
+}
+
+@keyframes fx-spark-flash {
+  0% { opacity: 0; transform: scale(0.45); }
+  22% { opacity: 1; transform: scale(1.25); }
+  100% { opacity: 0; transform: scale(1.65); }
+}
+
+/* Power-up emerald energy motes & +1E pop */
+.fx-energy-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fx-energy-ring calc(var(--anim-fx-ms) * 0.9) ease-out both;
+}
+
+.fx-energy-mote {
+  opacity: 0;
+  animation: fx-energy-absorb calc(var(--anim-fx-ms) * 0.65) cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+.fx-energy-pop,
+.fx-cp-pop {
+  animation: fx-float-pill calc(var(--anim-fx-ms) * 1.1) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fx-energy-ring {
+  0% { opacity: 0; transform: scale(1.45); }
+  35% { opacity: 0.95; transform: scale(0.95); }
+  100% { opacity: 0; transform: scale(1.2); }
+}
+
+@keyframes fx-energy-absorb {
+  0% { opacity: 0; transform: translate(var(--mote-ox, 0px), var(--mote-oy, -28px)) scale(0.8); }
+  22% { opacity: 1; }
+  85% { opacity: 1; transform: translate(0, 0) scale(1.05); }
+  100% { opacity: 0; transform: translate(0, 0) scale(0.2); }
+}
+
+@keyframes fx-float-pill {
+  0% { opacity: 0; transform: translate(0, 8px) scale(0.82); }
+  20% { opacity: 1; transform: translate(0, 0) scale(1.06); }
+  75% { opacity: 1; transform: translate(0, -14px) scale(1); }
+  100% { opacity: 0; transform: translate(0, -24px) scale(0.95); }
+}
+
+/* Multi-tile motion trail & push ripple */
+.fx-move-trail {
+  opacity: 0;
+  animation: fx-trail-fade calc(var(--anim-fx-ms) * 0.65) ease-out both;
+}
+
+@keyframes fx-trail-fade {
+  0% { opacity: 0.42; }
+  100% { opacity: 0; }
+}
+
+.fx-push-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fx-ring-expand calc(var(--anim-fx-ms) * 0.65) ease-out both;
 }
 
 @keyframes fx-robot-fall {

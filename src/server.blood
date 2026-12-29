@@ -28,6 +28,7 @@ priv const ROUTE_API_CUSTOM_MAPS_LIST: u32 = 25
 priv const ROUTE_API_CUSTOM_MAPS_CREATE: u32 = 26
 priv const ROUTE_API_CUSTOM_MAP_GET: u32 = 27
 priv const ROUTE_API_CUSTOM_MAP_VOTE: u32 = 28
+priv const ROUTE_API_SHUTDOWN: u32 = 29
 
 priv fn json_error(status: u16, msg: str) -> http.Response {
     http.Response.json(status, ErrorResponseView { error: msg.clone() })
@@ -171,6 +172,7 @@ priv fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } 
     b.add(.Post, "/api/games/{code}/rematch", ROUTE_API_REMATCH)?
     b.add(.Post, "/api/games/{code}/options", ROUTE_API_OPTIONS)?
     b.add(.Post, "/api/games/{code}/leave", ROUTE_API_LEAVE)?
+    b.add(.Post, "/api/games/{code}/shutdown", ROUTE_API_SHUTDOWN)?
     b.add(.Get, "/api/custom-maps", ROUTE_API_CUSTOM_MAPS_LIST)?
     b.add(.Post, "/api/custom-maps", ROUTE_API_CUSTOM_MAPS_CREATE)?
     b.add(.Get, "/api/custom-maps/{id}", ROUTE_API_CUSTOM_MAP_GET)?
@@ -466,6 +468,24 @@ priv fn handle_request(
                 .Ok(dto) => {
                     let res = std.sync.Shared.with_mutex(store, { mut st =>
                         leave_room(mut st, code, dto.token)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_SHUTDOWN => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<ShutdownReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        power_down_robot(mut st, code, dto.token)
                     })
                     match res {
                         .Ok(view) => http.Response.json(200, view)

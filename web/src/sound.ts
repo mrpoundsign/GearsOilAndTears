@@ -9,6 +9,7 @@ export type SoundCue =
   | "conveyor"
   | "gear"
   | "push_panel"
+  | "wall_bump"
   | "laser"
   | "fault"
   | "fall_reboot"
@@ -59,8 +60,17 @@ export function clampVolume(raw: number): number {
   return Math.max(0, Math.min(1, raw));
 }
 
+export function isWallBumpEvent(ev: StepEventView | null): boolean {
+  if (!ev || ev.sub_step !== "card") return false;
+  const lower = ev.message.toLowerCase();
+  return lower.includes("blocked") || lower.includes("hits wall");
+}
+
 export function soundCueForEvent(ev: StepEventView | null): SoundCue | null {
   if (!ev) return null;
+  if (isWallBumpEvent(ev)) {
+    return "wall_bump";
+  }
   switch (ev.sub_step) {
     case "card_reveal":
       if (

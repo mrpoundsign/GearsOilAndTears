@@ -117,6 +117,7 @@ export interface PlayerPublicView {
   energy: number;
   next_checkpoint: number;
   rebooting: boolean;
+  shutdown?: boolean;
   locked: boolean;
   hand_count: number;
   deck_count: number;
@@ -133,6 +134,7 @@ export interface RobotSnapView {
   energy: number;
   next_checkpoint: number;
   rebooting: boolean;
+  shutdown?: boolean;
   faults_count: number;
   turn_order?: number;
 }

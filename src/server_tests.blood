@@ -1265,3 +1265,146 @@ test "custom maps HTTP API flow, voting, re-import, and playable custom arena" {
         assert(r_leave.json<ClientGameView>()?.phase == "abandoned")
     }
 }
+
+test "turn order starts randomly and rotates who goes first each round" {
+    provide { std.sys.Clock.Test } {
+        let store = RoomStore.new(6161, test_sip_key())
+        let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+            assert(false)
+            return
+        }
+        let code = disp.code
+        let tok = disp.token
+        let .Ok(p1) = join_room(mut store, code, "One") else {
+            assert(false)
+            return
+        }
+        assert(manage_bots(mut store, code, tok, "add").is_ok())
+        assert(manage_bots(mut store, code, tok, "add").is_ok())
+
+        let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+            assert(false)
+            return
+        }
+
+        // Across 20 starts/rematches, verify turn_order #1 varies across players.
+        let saw_first_0 = false
+        let saw_first_1 = false
+        let saw_first_2 = false
+        for trial in 0..20 {
+            let v_res: Result<ClientGameView, RoomError> = if trial == 0 {
+                start_game(mut store, code, tok)
+            } else {
+                store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+                rematch(mut store, code, tok)
+            }
+            let .Ok(v) = v_res else {
+                assert(false)
+                return
+            }
+            if v.players[0].turn_order == 1 { saw_first_0 = true }
+            if v.players[1].turn_order == 1 { saw_first_1 = true }
+            if v.players[2].turn_order == 1 { saw_first_2 = true }
+        }
+        let distinct_starts: u64 = 0
+        if saw_first_0 { distinct_starts += 1 }
+        if saw_first_1 { distinct_starts += 1 }
+        if saw_first_2 { distinct_starts += 1 }
+        assert(distinct_starts >= 2)
+
+        // Within a single match, verify #1 FIRST rotates cleanly R1 -> R2 -> R3!
+        store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+        let .Ok(r1) = rematch(mut store, code, tok) else {
+            assert(false)
+            return
+        }
+        let .Ok(p1_r1) = get_client_view(mut store, code, p1.player_id, p1.token) else {
+            assert(false)
+            return
+        }
+        let first_r1: u64 = if r1.players[0].turn_order == 1 { 0 } else if r1.players[1].turn_order == 1 { 1 } else { 2 }
+        let .Ok(r2) = submit_program(mut store, code, p1.token, first_five_ids(p1_r1.hand)) else {
+            assert(false)
+            return
+        }
+        if r2.phase == "programming" {
+            let first_r2: u64 = if r2.players[0].turn_order == 1 { 0 } else if r2.players[1].turn_order == 1 { 1 } else { 2 }
+            assert(first_r2 != first_r1)
+            let .Ok(r3) = submit_program(mut store, code, p1.token, first_five_ids(r2.hand)) else {
+                assert(false)
+                return
+            }
+            if r3.phase == "programming" {
+                let first_r3: u64 = if r3.players[0].turn_order == 1 { 0 } else if r3.players[1].turn_order == 1 { 1 } else { 2 }
+                assert(first_r3 != first_r1 && first_r3 != first_r2)
+            }
+        }
+    }
+}
+
+test "power_down_robot clears all faults and jammed short circuits, skips round, and boots back up" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(7272), http.Call.Loopback } {
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "Nova", board_id: "assembly_line", mode: "standard" })
+        )?
+        let g = r_create.json<JoinResponseView>()?
+        let _ = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${g.code}/bots")
+                .with_json(BotsReq { token: g.token.clone(), action: "add" })
+        )?
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${g.code}/start")
+                .with_json(StartReq { token: g.token.clone() })
+        )?
+        assert(r_start.status == 200)
+
+        // Trigger HTTP shutdown endpoint -> executes round immediately vs bot, clears shutdown on Round 2
+        let r_sd = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${g.code}/shutdown")
+                .with_json(ShutdownReq { token: g.token })
+        )?
+        assert(r_sd.status == 200)
+        let after_http = r_sd.json<ClientGameView>()?
+        assert(after_http.last_round_num == 1)
+        assert(!after_http.players[0].shutdown)
+    }
+
+    // Direct store test verifying deck/hand/discard/jammed faults all clear and snapshot records shutdown=true.
+    provide { std.sys.Clock.Test } {
+        let store = RoomStore.new(7373, test_sip_key())
+        let .Ok(host) = create_room(mut store, "Nova", "assembly_line") else {
+            assert(false)
+            return
+        }
+        assert(manage_bots(mut store, host.code, host.token, "add").is_ok())
+        assert(start_game(mut store, host.code, host.token).is_ok())
+
+        let .Some(idx) = store.rooms.index_of_str_opt(host.code) else {
+            assert(false)
+            return
+        }
+        store.rooms.with_value_mut(idx, { mut r =>
+            r.players[0].hand[0] = Card { id: 9501, kind: .Glitch, priority: 0 }
+            r.players[0].deck.push(Card { id: 9502, kind: .FeedbackLoop, priority: 0 })
+            r.players[0].discard.push(Card { id: 9503, kind: .RebootFault, priority: 0 })
+            r.players[0].jammed_registers.push(JammedRegister {
+                register: 2
+                card: Card { id: 9504, kind: .ShortCircuit, priority: 0, variant: 1 }
+            })
+            r.players[0].faults_count = 4
+        })
+
+        let .Ok(after) = power_down_robot(mut store, host.code, host.token) else {
+            assert(false)
+            return
+        }
+        assert(after.players[0].faults_count == 0)
+        assert(after.jammed_registers.len() == 0)
+        assert(after.last_round_num == 1)
+        assert(!after.players[0].shutdown)
+        assert(after.last_round_events.len() > 0)
+        // First round snapshot should record Nova's robot with shutdown == true!
+        assert(after.last_round_events[0].robots[0].shutdown)
+    }
+}

@@ -192,6 +192,8 @@ let lastCaptionHtml = "";
 let lastDrawerDelayHtml = "";
 let lastSoundEventKey = "";
 let lastNoticeSoundText = "";
+let lastSlottedIndex: number | null = null;
+let lastDealtRoundKey = "";
 
 function $<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -615,6 +617,7 @@ function resetMountedArena(): void {
   lastCaptionHtml = "";
   lastDrawerDelayHtml = "";
   lastSoundEventKey = "";
+  lastSlottedIndex = null;
 }
 
 function leaveRoom(notifyServer = true): void {
@@ -642,6 +645,7 @@ function leaveRoom(notifyServer = true): void {
   state.lastPlayedRoundNum = 0;
   state.controlsDrawerOpen = false;
   lastNoticeSoundText = "";
+  lastDealtRoundKey = "";
   document.body.classList.remove("obs-mode");
   saveStoredSession(null);
   state.landingPage = "home";
@@ -1430,6 +1434,7 @@ function renderPlayerStatusCard(p: PlayerPublicView, game: ClientGameView, curEv
   const energy = snap ? snap.energy : p.energy;
   const nextCp = snap ? snap.next_checkpoint : p.next_checkpoint;
   const rebooting = snap ? snap.rebooting : p.rebooting;
+  const shutdown = snap ? snap.shutdown === true : p.shutdown === true;
   const faults = snap ? snap.faults_count : p.faults_count;
   const turnOrder = snap?.turn_order ?? p.turn_order ?? 0;
   const isSelf = p.id === game.self_id;
@@ -1441,11 +1446,12 @@ function renderPlayerStatusCard(p: PlayerPublicView, game: ClientGameView, curEv
   );
 
   const tags: string[] = [];
-  if (turnOrder > 0 && !rebooting) tags.push(renderTurnOrderPill(turnOrder));
+  if (turnOrder > 0 && !rebooting && !shutdown) tags.push(renderTurnOrderPill(turnOrder));
   if (isSelf) tags.push(`<span class="tag tag-you">You</span>`);
   if (isVipHost(p, game) && getGameMode(game) === "stream") tags.push(`<span class="tag tag-vip">VIP</span>`);
   if (p.is_bot) tags.push(`<span class="tag tag-bot">Bot</span>`);
   if (rebooting) tags.push(`<span class="tag tag-reboot">Reboot</span>`);
+  else if (shutdown) tags.push(`<span class="tag tag-shutdown">SHUTDOWN</span>`);
   else if (game.phase === "programming" && p.locked) tags.push(`<span class="tag tag-locked">Locked</span>`);
   else if (revealWinner && p.id === game.winner_id) tags.push(`<span class="tag tag-vip">Winner</span>`);
   else if (revealWinner && game.phase === "finished") tags.push(`<span class="tag">Finished</span>`);
@@ -1489,6 +1495,7 @@ function renderStreamLockBoard(game: ClientGameView, curEv: StepEventView | null
       const energy = snap ? snap.energy : p.energy;
       const nextCp = snap ? snap.next_checkpoint : p.next_checkpoint;
       const rebooting = snap ? snap.rebooting : p.rebooting;
+      const shutdown = snap ? snap.shutdown === true : p.shutdown === true;
       const faults = snap ? snap.faults_count : p.faults_count;
       const turnOrder = snap?.turn_order ?? p.turn_order ?? 0;
       const cpText =
@@ -1505,9 +1512,11 @@ function renderStreamLockBoard(game: ClientGameView, curEv: StepEventView | null
             ? `<span class="tag tag-programming">Playing…</span>`
             : rebooting
               ? `<span class="tag tag-reboot">Reboot</span>`
-              : p.locked
-                ? `<span class="tag tag-locked">Locked ✓</span>`
-                : `<span class="tag tag-programming">Programming…</span>`;
+              : shutdown
+                ? `<span class="tag tag-shutdown">SHUTDOWN</span>`
+                : p.locked
+                  ? `<span class="tag tag-locked">Locked ✓</span>`
+                  : `<span class="tag tag-programming">Programming…</span>`;
 
       return `<div class="lock-row ${p.locked && game.phase === "programming" ? "is-locked" : ""} ${rebooting ? "is-rebooting" : ""}">
         <div class="player-identity" style="flex:1;">
@@ -1515,7 +1524,7 @@ function renderStreamLockBoard(game: ClientGameView, curEv: StepEventView | null
           <div style="min-inline-size:0;">
             <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
               <span class="player-name">${escapeHtml(p.name)}</span>
-              ${turnOrder > 0 && !rebooting ? renderTurnOrderPill(turnOrder) : ""}
+              ${turnOrder > 0 && !rebooting && !shutdown ? renderTurnOrderPill(turnOrder) : ""}
               ${isVipHost(p, game) ? `<span class="tag tag-vip">VIP</span>` : ""}
               ${p.is_bot ? `<span class="tag tag-bot">Bot</span>` : ""}
             </div>
@@ -1662,6 +1671,20 @@ function renderControllerViewHtml(game: ClientGameView): string {
   }
 
   if (self.locked) {
+    if (self.shutdown) {
+      return `
+        <div class="controller-shell">
+          ${idBar}
+          ${telemetry}
+          <section class="watch-screen-card shutdown-locked-card">
+            <span class="tag tag-shutdown">SHUTDOWN</span>
+            <h2>Powered Down (Shutdown)</h2>
+            <p>All Faults cleared! Your robot is offline this round and will boot back up next round.</p>
+            <button type="button" class="btn" data-action="peek-board">Peek Board</button>
+          </section>
+        </div>
+      `;
+    }
     const lockedCards = game.locked_program
       .map(
         (card, i) => `<div class="ctrl-register filled">
@@ -1747,6 +1770,12 @@ function renderControllerViewHtml(game: ClientGameView): string {
       ? `Slot ${faultStatus.missing} Fault Card${faultStatus.missing > 1 ? "s" : ""}`
       : "Lock In Program";
 
+  const dealKey = `${game.code}:${game.round}`;
+  const isFreshDeal = dealKey !== lastDealtRoundKey;
+  if (isFreshDeal) lastDealtRoundKey = dealKey;
+  const freshSlotIdx = lastSlottedIndex;
+  lastSlottedIndex = null;
+
   const registersHtml = [0, 1, 2, 3, 4]
     .map((idx) => {
       const jammed = jammedByIdx.get(idx);
@@ -1767,9 +1796,10 @@ function renderControllerViewHtml(game: ClientGameView): string {
           <span style="font-size:0.7rem;color:var(--ink-muted);">—</span>
         </div>`;
       }
+      const slotAnim = freshSlotIdx === idx ? " card-slot-in" : "";
       return `<div class="ctrl-register filled">
         <span class="ctrl-register-label">R${idx + 1}</span>
-        <button type="button" class="card-btn" data-action="unslot-card" data-slot="${idx}">
+        <button type="button" class="card-btn${slotAnim}" data-action="unslot-card" data-slot="${idx}">
           ${renderCardSvg(card, { slotIndex: idx, compact: true })}
         </button>
       </div>`;
@@ -1777,14 +1807,16 @@ function renderControllerViewHtml(game: ClientGameView): string {
     .join("");
 
   const handHtml = game.hand
-    .map((card) => {
+    .map((card, handIdx) => {
       const slotIdx = state.selectedSlots.indexOf(card.id);
       const isSlotted = slotIdx >= 0;
       const isPurgeTarget = state.purgeMode && card.is_fault;
       const isReqFault = card.is_fault && !isSlotted && faultStatus.missing > 0;
+      const dealCls = isFreshDeal ? " card-deal-in" : "";
+      const dealStyle = isFreshDeal ? ` style="--deal-delay:${handIdx * 28}ms"` : "";
       return `<button
         type="button"
-        class="card-btn ${isSlotted ? "is-slotted" : ""} ${isPurgeTarget ? "is-purge-target" : ""} ${isReqFault ? "is-required-fault" : ""}"
+        class="card-btn ${isSlotted ? "is-slotted" : ""} ${isPurgeTarget ? "is-purge-target" : ""} ${isReqFault ? "is-required-fault" : ""}${dealCls}"${dealStyle}
         data-action="hand-card"
         data-card-id="${card.id}"
         aria-pressed="${isSlotted ? "true" : "false"}"
@@ -1830,8 +1862,11 @@ function renderControllerViewHtml(game: ClientGameView): string {
             Overclock Draw (2E)
           </button>
         </div>
-        <div style="margin-block-start:0.45rem;">
-          <button type="button" class="btn btn-sm btn-ghost" style="inline-size:100%;" data-action="clear-program" ${countSlottedHandCards(state.selectedSlots, jammedRegs) === 0 || state.busy ? "disabled" : ""}>
+        <div class="ctrl-actions-row" style="margin-block-start:0.45rem;">
+          <button type="button" class="btn btn-sm btn-shutdown" data-action="power-down" title="Clear ALL Faults &amp; jammed Short Circuits, skip this round motionless without firing lasers" ${state.busy ? "disabled" : ""}>
+            ${self.faults_count > 0 ? `Power Down (Clear ${self.faults_count})` : "Power Down"}
+          </button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="clear-program" ${countSlottedHandCards(state.selectedSlots, jammedRegs) === 0 || state.busy ? "disabled" : ""}>
             Clear Registers
           </button>
         </div>
@@ -2036,6 +2071,19 @@ function renderProgrammingTray(game: ClientGameView): string {
   }
 
   if (self.locked) {
+    if (self.shutdown) {
+      const waitingCount = game.players.filter((p) => !p.locked).length;
+      return `<section class="panel programming-tray shutdown-locked-card">
+        <div class="tray-top">
+          <div>
+            <p class="eyebrow">Round ${game.round} · Shutdown</p>
+            <h2 class="panel-title">Powered Down (Shutdown) — Waiting for ${waitingCount} ${waitingCount === 1 ? "pilot" : "pilots"}</h2>
+          </div>
+          <span class="tag tag-shutdown">SHUTDOWN</span>
+        </div>
+        <p style="font-size:0.88rem;color:var(--ink-secondary);">All Faults cleared! Your robot is offline this round and will boot back up next round.</p>
+      </section>`;
+    }
     const lockedCards = game.locked_program
       .map(
         (card, i) => `<div class="register-slot filled">
@@ -2065,6 +2113,12 @@ function renderProgrammingTray(game: ClientGameView): string {
     if (j.register >= 1 && j.register <= 5) jammedByIdx.set(j.register - 1, j);
   }
 
+  const dealKey = `${game.code}:${game.round}`;
+  const isFreshDeal = dealKey !== lastDealtRoundKey;
+  if (isFreshDeal) lastDealtRoundKey = dealKey;
+  const freshSlotIdx = lastSlottedIndex;
+  lastSlottedIndex = null;
+
   const registersHtml = [0, 1, 2, 3, 4]
     .map((idx) => {
       const jammed = jammedByIdx.get(idx);
@@ -2085,9 +2139,10 @@ function renderProgrammingTray(game: ClientGameView): string {
           <p class="empty-state" style="text-align:center;margin-block:auto;">Click a card</p>
         </div>`;
       }
+      const slotAnim = freshSlotIdx === idx ? " card-slot-in" : "";
       return `<div class="register-slot filled">
         <div class="register-label"><span>Register ${idx + 1}</span><span>Remove</span></div>
-        <button type="button" class="card-btn" data-action="unslot-card" data-slot="${idx}">
+        <button type="button" class="card-btn${slotAnim}" data-action="unslot-card" data-slot="${idx}">
           ${renderCardSvg(card, { slotIndex: idx, compact: true })}
         </button>
       </div>`;
@@ -2107,14 +2162,16 @@ function renderProgrammingTray(game: ClientGameView): string {
       : "Lock Program";
 
   const handHtml = game.hand
-    .map((card) => {
+    .map((card, handIdx) => {
       const slotIdx = state.selectedSlots.indexOf(card.id);
       const isSlotted = slotIdx >= 0;
       const isPurgeTarget = state.purgeMode && card.is_fault;
       const isReqFault = card.is_fault && !isSlotted && faultStatus.missing > 0;
+      const dealCls = isFreshDeal ? " card-deal-in" : "";
+      const dealStyle = isFreshDeal ? ` style="--deal-delay:${handIdx * 28}ms"` : "";
       return `<button
         type="button"
-        class="card-btn ${isSlotted ? "is-slotted" : ""} ${isPurgeTarget ? "is-purge-target" : ""} ${isReqFault ? "is-required-fault" : ""}"
+        class="card-btn ${isSlotted ? "is-slotted" : ""} ${isPurgeTarget ? "is-purge-target" : ""} ${isReqFault ? "is-required-fault" : ""}${dealCls}"${dealStyle}
         data-action="hand-card"
         data-card-id="${card.id}"
         aria-pressed="${isSlotted ? "true" : "false"}"
@@ -2148,6 +2205,9 @@ function renderProgrammingTray(game: ClientGameView): string {
         </button>
         <button type="button" class="btn btn-sm btn-emerald" data-action="overclock-draw" ${!canOverclock || state.busy ? "disabled" : ""}>
           Overclock Draw (2E)
+        </button>
+        <button type="button" class="btn btn-sm btn-shutdown" data-action="power-down" title="Clear ALL Faults &amp; jammed Short Circuits, skip this round motionless without firing lasers" ${state.busy ? "disabled" : ""}>
+          ${self.faults_count > 0 ? `Power Down (Clear ${self.faults_count})` : "Power Down"}
         </button>
         <button type="button" class="btn btn-sm" data-action="clear-program" ${countSlottedHandCards(state.selectedSlots, jammedRegs) === 0 || state.busy ? "disabled" : ""}>
           Clear
@@ -3357,6 +3417,13 @@ function bindEvents(): void {
           "Overclock Draw! +1 card drawn.",
         );
         break;
+      case "power-down":
+        soundEngine.play("ui_click");
+        void runGameAction(
+          (s) => defaultApi.powerDown(s.code, s.token),
+          "Powered down — all Faults cleared for this round!",
+        );
+        break;
       case "unslot-card": {
         const slot = Number(btn.dataset.slot);
         if (!Number.isNaN(slot) && slot >= 0 && slot < 5 && state.selectedSlots[slot] !== null) {
@@ -3392,6 +3459,7 @@ function bindEvents(): void {
         const afterCount = countSlottedHandCards(updated, jammedRegs);
         if (alreadyIn || afterCount !== beforeCount) {
           soundEngine.play("ui_click");
+          lastSlottedIndex = !alreadyIn ? updated.indexOf(cardId) : null;
           state.selectedSlots = updated;
           render();
         } else {

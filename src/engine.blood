@@ -84,18 +84,6 @@ priv fn can_step_between(b: Board, x: u64, y: u64, d: Dir) -> bool {
     true
 }
 
-priv fn find_antenna(b: Board) -> (u64, u64, Dir) {
-    for i in 0..b.tiles.len() {
-        let tv = b.tiles.get_view(i)
-        if tv is .Some(t) {
-            if t.kind is .Antenna {
-                return (t.x, t.y, t.dir)
-            }
-        }
-    }
-    (0, 0, .N)
-}
-
 priv fn find_reboot_pad(b: Board) -> (u64, u64, Dir) {
     for i in 0..b.tiles.len() {
         let tv = b.tiles.get_view(i)
@@ -306,17 +294,68 @@ priv fn draw_one_card(mut p: Player, mut rng: Rng) -> Option<Card> {
     (try p.deck.pop()).ok()
 }
 
+pub fn purge_all_player_faults(mut room: GameRoom, pidx: u64) -> u64 {
+    if pidx >= room.players.len() {
+        return 0
+    }
+    let rng = Rng.new(room.rng_state)
+    let cleared: u64 = 0
+
+    let new_deck: Vec<Card> = []
+    for i in 0..room.players[pidx].deck.len() {
+        let c = room.players[pidx].deck[i]
+        if card_is_fault(c.kind) {
+            return_fault_to_supply(mut room, c, mut rng)
+            cleared += 1
+        } else {
+            new_deck.push(c)
+        }
+    }
+    room.players[pidx].deck = new_deck
+
+    let new_hand: Vec<Card> = []
+    for i in 0..room.players[pidx].hand.len() {
+        let c = room.players[pidx].hand[i]
+        if card_is_fault(c.kind) {
+            return_fault_to_supply(mut room, c, mut rng)
+            cleared += 1
+        } else {
+            new_hand.push(c)
+        }
+    }
+    room.players[pidx].hand = new_hand
+
+    let new_discard: Vec<Card> = []
+    for i in 0..room.players[pidx].discard.len() {
+        let c = room.players[pidx].discard[i]
+        if card_is_fault(c.kind) {
+            return_fault_to_supply(mut room, c, mut rng)
+            cleared += 1
+        } else {
+            new_discard.push(c)
+        }
+    }
+    room.players[pidx].discard = new_discard
+
+    for i in 0..room.players[pidx].jammed_registers.len() {
+        let jc = room.players[pidx].jammed_registers[i].card
+        return_fault_to_supply(mut room, jc, mut rng)
+        cleared += 1
+    }
+    room.players[pidx].jammed_registers.clear()
+
+    room.rng_state = rng.state
+    sync_fault_counts(mut room)
+    cleared
+}
+
 pub fn compute_turn_order_ranks(room: GameRoom) -> Vec<u64> {
     let n = room.players.len()
     let ranks: Vec<u64> = Vec.filled(n, 0)
     if room.phase == "lobby" {
         return ranks
     }
-    let board_opt = room_board(room)
-    let .Some(b) = board_opt else {
-        return ranks
-    }
-    let order = compute_priority_order(room, b)
+    let order = compute_priority_order(room)
     for k in 0..order.len() {
         ranks[order[k]] = k + 1
     }
@@ -337,6 +376,7 @@ priv fn snapshot_robots(room: GameRoom) -> Vec<RobotSnap> {
                 energy: p.robot.energy
                 next_checkpoint: p.robot.next_checkpoint
                 rebooting: p.robot.rebooting
+                shutdown: p.robot.shutdown
                 faults_count: p.faults_count
                 turn_order: ranks[i]
             })
@@ -856,87 +896,44 @@ pub fn choose_bot_program(room: GameRoom, player_id: u64) -> Vec<u64> {
 }
 
 // ============================================================
-// Priority Ordering (Exact Integer Clockwise Sweep)
+// Rotating Turn Order (Skips Rebooting & Shut-Down Robots)
 // ============================================================
 
-priv fn antenna_frame(ax: u64, ay: u64, adir: Dir, rx: u64, ry: u64) -> (i64, i64) {
-    let dx = rx.to_i64() - ax.to_i64()
-    let dy = ry.to_i64() - ay.to_i64()
-    match adir {
-        .N => (-dy, dx)
-        .E => (dx, dy)
-        .S => (dy, -dx)
-        .W => (-dx, -dy)
+priv fn compute_priority_order(room: GameRoom) -> Vec<u64> {
+    let base: Vec<u64> = []
+    if !room.turn_order_ids.is_empty() {
+        for i in 0..room.turn_order_ids.len() {
+            let pid = room.turn_order_ids[i]
+            let idx_opt = find_player_idx(room, pid)
+            if idx_opt is .Some(pidx) {
+                if !vec_contains_u64(base, pidx) {
+                    base.push(pidx)
+                }
+            }
+        }
+        // Include any players not yet listed in turn_order_ids.
+        for i in 0..room.players.len() {
+            if !vec_contains_u64(base, i) {
+                base.push(i)
+            }
+        }
+    } else {
+        for i in 0..room.players.len() {
+            base.push(i)
+        }
     }
-}
 
-priv fn clockwise_quadrant(fwd: i64, right: i64) -> i64 {
-    if fwd == 0 && right == 0 {
-        return 0
-    }
-    if fwd > 0 && right >= 0 {
-        return 0
-    }
-    if fwd <= 0 && right > 0 {
-        return 1
-    }
-    if fwd < 0 && right <= 0 {
-        return 2
-    }
-    3
-}
-
-priv fn priority_less(room: GameRoom, b: Board, ia: u64, ib: u64) -> bool {
-    let ant = find_antenna(b)
-    let ax = ant.0
-    let ay = ant.1
-    let adir = ant.2
-    let pa = room.players[ia]
-    let pb = room.players[ib]
-    let da = manhattan(pa.robot.x, pa.robot.y, ax, ay)
-    let db = manhattan(pb.robot.x, pb.robot.y, ax, ay)
-    if da != db {
-        return da < db
-    }
-    let fa = antenna_frame(ax, ay, adir, pa.robot.x, pa.robot.y)
-    let fb = antenna_frame(ax, ay, adir, pb.robot.x, pb.robot.y)
-    let qa = clockwise_quadrant(fa.0, fa.1)
-    let qb = clockwise_quadrant(fb.0, fb.1)
-    if qa != qb {
-        return qa < qb
-    }
-    let cross_a = fa.1 * fb.0
-    let cross_b = fb.1 * fa.0
-    if cross_a != cross_b {
-        return cross_a < cross_b
-    }
-    pa.id < pb.id
-}
-
-priv fn compute_priority_order(room: GameRoom, b: Board) -> Vec<u64> {
     let order: Vec<u64> = []
-    for i in 0..room.players.len() {
-        if !room.players[i].robot.rebooting {
-            order.push(i)
-        }
+    let blen = base.len()
+    if blen == 0 {
+        return order
     }
-    // Insertion sort (at most 6 players).
-    let n = order.len()
-    for i in 1..n {
-        let key = order[i]
-        let j = i
-        loop {
-            if j == 0 {
-                break
-            }
-            if priority_less(room, b, key, order[j - 1]) {
-                order[j] = order[j - 1]
-                j -= 1
-            } else {
-                break
-            }
+    let rot = if room.round > 0 { (room.round - 1) % blen } else { 0 }
+    for k in 0..blen {
+        let pidx = base[(rot + k) % blen]
+        if !room.players[pidx].robot.rebooting && !room.players[pidx].robot.shutdown {
+            order.push(pidx)
         }
-        order[j] = key
     }
     order
 }
@@ -1044,6 +1041,7 @@ priv fn reboot_robot(
     room.players[pidx].robot.y = py
     room.players[pidx].robot.dir = pdir
     room.players[pidx].robot.rebooting = true
+    room.players[pidx].robot.shutdown = false
 
     // Draw 2 Fault cards from the mixed Fault supply.
     let dealt = draw_fault_to_discard(mut room, pidx, 2, register)
@@ -1098,7 +1096,11 @@ priv fn exec_non_fault_kind(
                     break
                 }
             }
-            let msg = "$label_prefix$pname executes $cname (moved $steps)."
+            let msg = if steps < 2 && !room.players[pidx].robot.rebooting {
+                "$label_prefix$pname executes $cname (moved $steps, hits wall)."
+            } else {
+                "$label_prefix$pname executes $cname (moved $steps)."
+            }
             emit_card_event(mut room, register, "card", pid, ck, source_ck, msg)
         }
         .Move3 => {
@@ -1113,7 +1115,11 @@ priv fn exec_non_fault_kind(
                     break
                 }
             }
-            let msg = "$label_prefix$pname executes $cname (moved $steps)."
+            let msg = if steps < 3 && !room.players[pidx].robot.rebooting {
+                "$label_prefix$pname executes $cname (moved $steps, hits wall)."
+            } else {
+                "$label_prefix$pname executes $cname (moved $steps)."
+            }
             emit_card_event(mut room, register, "card", pid, ck, source_ck, msg)
         }
         .BackUp => {
@@ -1186,7 +1192,8 @@ priv fn exec_short_circuit_compound(
     if variant == 2 {
         // Back 3 -> Turn Right
         let steps = step_robot_multi(mut room, b, pidx, register, 3, true)
-        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname backs up $steps.")
+        let wall_note = if steps < 3 && !room.players[pidx].robot.rebooting { ", hits wall" } else { "" }
+        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname backs up $steps$wall_note.")
         if !room.players[pidx].robot.rebooting {
             room.players[pidx].robot.dir = dir_cw(room.players[pidx].robot.dir)
             emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns right (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
@@ -1199,7 +1206,8 @@ priv fn exec_short_circuit_compound(
         emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns left (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
         if !room.players[pidx].robot.rebooting {
             let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
-            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+            let wall_note = if steps < 2 && !room.players[pidx].robot.rebooting { ", hits wall" } else { "" }
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps$wall_note.")
         }
         return
     }
@@ -1209,7 +1217,8 @@ priv fn exec_short_circuit_compound(
         emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns right (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
         if !room.players[pidx].robot.rebooting {
             let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
-            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+            let wall_note = if steps < 2 && !room.players[pidx].robot.rebooting { ", hits wall" } else { "" }
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps$wall_note.")
         }
         return
     }
@@ -1219,13 +1228,15 @@ priv fn exec_short_circuit_compound(
         emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname makes a U-Turn (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
         if !room.players[pidx].robot.rebooting {
             let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
-            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+            let wall_note = if steps < 2 && !room.players[pidx].robot.rebooting { ", hits wall" } else { "" }
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps$wall_note.")
         }
         return
     }
     // Variant 1 (and default fallback): Move 2 -> Turn Left
     let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
-    emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+    let wall_note = if steps < 2 && !room.players[pidx].robot.rebooting { ", hits wall" } else { "" }
+    emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps$wall_note.")
     if !room.players[pidx].robot.rebooting {
         room.players[pidx].robot.dir = dir_ccw(room.players[pidx].robot.dir)
         emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns left (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
@@ -1651,7 +1662,7 @@ priv fn run_robot_lasers(mut room: GameRoom, b: Board, register: u64) {
     let hit_notes: Vec<str> = []
 
     for i in 0..room.players.len() {
-        if room.players[i].robot.rebooting {
+        if room.players[i].robot.rebooting || room.players[i].robot.shutdown {
             continue
         }
         let rx = room.players[i].robot.x
@@ -1754,16 +1765,16 @@ pub fn execute_round(mut room: GameRoom) {
             break
         }
 
-        // 2.1 Priority determination.
-        let order = compute_priority_order(room, b)
+        // 2.1 Turn order determination.
+        let order = compute_priority_order(room)
         let order_names: Vec<str> = []
         for oi in 0..order.len() {
             order_names.push(room.players[order[oi]].name.clone())
         }
         let pmsg = if order_names.is_empty() {
-            "Register $r priority: no active robots."
+            "Register $r turn order: no active robots."
         } else {
-            "Register $r priority: ${std.text.join(order_names, " -> ")}."
+            "Register $r turn order: ${std.text.join(order_names, " -> ")}."
         }
         emit_event(mut room, r, "priority", -1, "", pmsg, [])
 
@@ -1826,6 +1837,7 @@ pub fn execute_round(mut room: GameRoom) {
         room.players[i].hand.clear()
         room.players[i].locked = false
         room.players[i].robot.rebooting = false
+        room.players[i].robot.shutdown = false
     }
 
     room.round += 1

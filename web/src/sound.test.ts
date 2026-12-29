@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUDIO_STORAGE_KEY,
   clampVolume,
+  isWallBumpEvent,
   loadAudioPrefs,
   renderCreditsDialogHtml,
   saveAudioPrefs,
@@ -35,6 +36,11 @@ describe("sound helpers", () => {
       ),
     ).toBe("fault");
 
+    expect(soundCueForEvent(makeEvent({ sub_step: "card", card_kind: "move1", message: "Nova tries Move 1 but is blocked." }))).toBe("wall_bump");
+    expect(soundCueForEvent(makeEvent({ sub_step: "card", card_kind: "move2", message: "Nova executes Move 2 (moved 1, hits wall)." }))).toBe("wall_bump");
+    expect(soundCueForEvent(makeEvent({ sub_step: "card", card_kind: "move2", message: "Nova executes Move 2 (moved 2)." }))).toBe("robot_move");
+    expect(isWallBumpEvent(makeEvent({ sub_step: "card", card_kind: "backup", message: "Nova tries Back Up but is blocked." }))).toBe(true);
+    expect(isWallBumpEvent(makeEvent({ sub_step: "card_reveal", card_kind: "move1", message: "blocked" }))).toBe(false);
     expect(soundCueForEvent(makeEvent({ sub_step: "card", card_kind: "move1" }))).toBe("robot_move");
     expect(soundCueForEvent(makeEvent({ sub_step: "card", card_kind: "move2" }))).toBe("robot_move");
     expect(soundCueForEvent(makeEvent({ sub_step: "card", card_kind: "move3" }))).toBe("robot_move");

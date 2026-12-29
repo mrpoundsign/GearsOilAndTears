@@ -14,8 +14,8 @@ export const ACTIVATION_SUB_STEPS: readonly RailSubStep[] = [
   {
     id: "priority",
     code: "2.1",
-    label: "Priority",
-    description: "Rank active robots by distance to the Priority Antenna (tie-break clockwise from its facing).",
+    label: "Turn Order",
+    description: "Starts in a random pilot order on Round 1 and rotates who goes #1 FIRST each round (skipping rebooting and shut-down robots).",
   },
   {
     id: "card",
@@ -84,7 +84,7 @@ export function mapSubStepToRailId(subStep: SubStepKind | null | undefined): str
 export function getSubStepLabel(subStep: SubStepKind | null | undefined): string {
   switch (subStep) {
     case "priority":
-      return "2.1 Priority";
+      return "2.1 Turn Order";
     case "card_reveal":
       return "2.2 Reveal Card";
     case "card":
@@ -241,8 +241,8 @@ export const ROUND_LEGEND_STEPS: readonly RoundLegendStep[] = [
   {
     id: "priority",
     code: "2.1",
-    label: "Priority",
-    caption: "Closest to antenna acts first",
+    label: "Turn Order",
+    caption: "Starts random & rotates each round",
     iconSvg: renderTileLegendSvg("antenna", 26),
   },
   {
@@ -414,8 +414,14 @@ function getLegendIconHtml(id: string, size = 20): string {
   return step.iconSvg.replace(/width="26" height="26"/g, `width="${size}" height="${size}"`);
 }
 
-function renderKeySystemIcon(kind: "antenna" | "wall_push" | "reboot" | "energy_fault" | "sabotage"): string {
+function renderKeySystemIcon(kind: "antenna" | "wall_push" | "reboot" | "energy_fault" | "sabotage" | "shutdown"): string {
   switch (kind) {
+    case "shutdown":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#132032" stroke="#64748b" stroke-width="1.4"/>
+        <path d="M 9.2 9.8 A 6.5 6.5 0 1 0 18.8 9.8" fill="none" stroke="#93c5fd" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="14" y1="6.5" x2="14" y2="14" stroke="#93c5fd" stroke-width="2.2" stroke-linecap="round"/>
+      </svg>`;
     case "antenna":
       return renderTileLegendSvg("antenna", 24);
     case "wall_push":
@@ -554,8 +560,12 @@ export function renderRulesDialogBodyHtml(): string {
       <h3>Key Systems &amp; Tie-Breakers</h3>
       <div class="rules-grid">
         <article class="rule-card">
-          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("antenna")}</span>Priority Antenna &amp; Move Order</h4>
-          <p>Robots closer to the Priority Antenna (Manhattan distance) act first. Exact ties break clockwise from its facing. Numbered badges (<strong>#1</strong> gold, #2, #3…) show exact move order on the board and pilot cards.</p>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("antenna")}</span>Rotating Turn Order</h4>
+          <p>Turn order starts randomized on Round 1 and rotates who acts <strong>#1 FIRST</strong> each new round. Numbered badges (<strong>#1</strong> gold, #2, #3…) show exact move order on the board and pilot cards.</p>
+        </article>
+        <article class="rule-card">
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("shutdown")}</span>Shutdown (Power Down)</h4>
+          <p>During Programming, click <strong>Power Down</strong> instead of locking cards to clear <strong>ALL Faults &amp; jammed Short Circuits</strong>. Your robot stays offline for this round (cannot move or fire lasers, though belts/pushers/board lasers still affect it) and boots back up next round.</p>
         </article>
         <article class="rule-card">
           <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("wall_push")}</span>Walls &amp; Chain Pushing</h4>

@@ -48,7 +48,7 @@ describe("round-guide", () => {
 
     const programmingRail = renderRoundRailHtml({ phase: "programming", isPlayingBack: false });
     expect(programmingRail).toContain('rail-phase active">1. Programming');
-    expect(programmingRail).toContain("2.1 Priority");
+    expect(programmingRail).toContain("2.1 Turn Order");
     expect(programmingRail).toContain("2.7 Checkpoints");
     expect(programmingRail).toContain("3. Cleanup");
 
@@ -76,7 +76,8 @@ describe("round-guide", () => {
     expect(html).toContain("Phase 1 — Programming");
     expect(html).toContain("Phase 2 — Activation");
     expect(html).toContain("Phase 3 — Cleanup");
-    expect(html).toContain("Priority Antenna");
+    expect(html).toContain("Rotating Turn Order");
+    expect(html).toContain("Shutdown (Power Down)");
     expect(html).toContain("Reboot Rules");
     expect(html).toContain("Purge Fault");
     expect(html).toContain("Overclock Draw");
@@ -95,9 +96,9 @@ describe("round-guide", () => {
     const stepIconMatches = html.match(/class="rules-step-icon"/g) ?? [];
     expect(stepIconMatches.length).toBe(9);
 
-    // Inline icon badges on all 5 Key Systems cards
+    // Inline icon badges on all 6 Key Systems cards (incl. Shutdown)
     const cardIconMatches = html.match(/class="rules-card-icon"/g) ?? [];
-    expect(cardIconMatches.length).toBe(5);
+    expect(cardIconMatches.length).toBe(6);
 
     // Mini pure-SVG card thumbnails for all 4 Fault cards
     const faultThumbMatches = html.match(/class="rules-fault-thumb"><svg /g) ?? [];

@@ -256,11 +256,31 @@ priv fn clamp_stream_delay(sec: u64) -> u64 {
     if sec > 10 { 10 } else { sec }
 }
 
+priv fn shuffle_u64s(mut ids: Vec<u64>, mut rng: Rng) {
+    let n = ids.len()
+    if n < 2 {
+        return
+    }
+    loop (i: u64 = n - 1) {
+        if i == 0 {
+            break
+        }
+        let j = rng.next_range(i + 1)
+        if i != j {
+            let tmp = ids[i]
+            ids[i] = ids[j]
+            ids[j] = tmp
+        }
+        continue(i - 1)
+    }
+}
+
 priv fn init_match_state(mut room: GameRoom, board: Board) {
     let spawns = room_find_spawns(board)
     let rng = Rng.new(room.rng_state)
     shuffle_spawns(mut spawns, mut rng)
     let pcount = room.players.len()
+    let order_ids: Vec<u64> = Vec.with_capacity(pcount)
 
     for i in 0..pcount {
         let sx: u64 = 0
@@ -273,6 +293,7 @@ priv fn init_match_state(mut room: GameRoom, board: Board) {
         }
         let deck = build_starter_deck(mut room.next_card_id)
         shuffle_cards(mut deck, mut rng)
+        order_ids.push(room.players[i].id)
 
         room.players[i].robot = Robot {
             x: sx
@@ -281,6 +302,7 @@ priv fn init_match_state(mut room: GameRoom, board: Board) {
             energy: 0
             next_checkpoint: 1
             rebooting: false
+            shutdown: false
         }
         room.players[i].deck = move deck
         room.players[i].hand = []
@@ -292,6 +314,8 @@ priv fn init_match_state(mut room: GameRoom, board: Board) {
         room.players[i].faults_count = 0
     }
 
+    shuffle_u64s(mut order_ids, mut rng)
+    room.turn_order_ids = move order_ids
     room.rng_state = rng.state
     room.fault_deck = build_fault_supply(mut room.next_card_id, mut rng)
     room.last_notice = ""
@@ -440,6 +464,9 @@ priv fn lock_player_cards(mut player: Player, card_ids: Vec<u64>) -> Result<(), 
 
 // Auto-program a bot safely, pinning jammed registers at their exact slots and filling open slots from hand.
 priv fn lock_bot_program(mut room: GameRoom, bot_idx: u64, bot_id: u64) {
+    if room.players[bot_idx].robot.shutdown {
+        return
+    }
     let picked: Vec<u64> = [0, 0, 0, 0, 0]
     let jammed_ids: Vec<u64> = []
     for j in 0..room.players[bot_idx].jammed_registers.len() {
@@ -541,6 +568,7 @@ priv fn build_step_event_view(ev: StepEvent) -> StepEventView {
             energy: r.energy
             next_checkpoint: r.next_checkpoint
             rebooting: r.rebooting
+            shutdown: r.shutdown
             faults_count: r.faults_count
             turn_order: r.turn_order
         })
@@ -634,6 +662,7 @@ priv fn build_client_view(room: GameRoom, self_id: i64, is_display_host: bool) -
             energy: room.players[i].robot.energy
             next_checkpoint: room.players[i].robot.next_checkpoint
             rebooting: room.players[i].robot.rebooting
+            shutdown: room.players[i].robot.shutdown
             locked: room.players[i].locked
             hand_count: room.players[i].hand.len()
             deck_count: room.players[i].deck.len()
@@ -1122,6 +1151,47 @@ pub fn spend_energy(mut store: RoomStore, code: str, token: str, action: str, ca
                         .Ok(build_client_view(room, pid.to_i64(), false))
                     }
                 }
+            }
+        }
+    }
+    store.rooms.insert(norm, move room)
+    result
+}
+
+pub fn power_down_robot(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
+    let norm = normalize_code(code)
+    let .Some(room) = store.rooms.remove(norm.clone()) else {
+        return .Err(.NotFound("room not found"))
+    }
+    let now_sec = now_unix_sec()
+    check_host_abandonment(mut room, now_sec)
+    let result: Result<ClientGameView, RoomError> = match room_find_player_idx_by_token(room, token) {
+        .None => .Err(.Forbidden("invalid player token"))
+        .Some(idx) => {
+            let pid = room.players[idx].id
+            let pname = room.players[idx].name.clone()
+            let already_locked = room.players[idx].locked
+            if room.phase != "programming" {
+                .Err(.Conflict("shutdown is only available during programming"))
+            } else if already_locked {
+                .Err(.Conflict("program already locked"))
+            } else {
+                let cleared = purge_all_player_faults(mut room, idx)
+                room.players[idx].robot.shutdown = true
+                room.players[idx].locked_program = []
+                room.players[idx].locked = true
+                room.last_notice = "${pname} powered down (Shutdown) — cleared ${cleared} Fault card(s)!"
+                if all_humans_locked(room) {
+                    for b in 0..room.players.len() {
+                        if room.players[b].is_bot && !room.players[b].robot.shutdown {
+                            let bid = room.players[b].id
+                            lock_bot_program(mut room, b, bid)
+                        }
+                    }
+                    execute_round(mut room)
+                }
+                room.version += 1
+                .Ok(build_client_view(room, pid.to_i64(), false))
             }
         }
     }

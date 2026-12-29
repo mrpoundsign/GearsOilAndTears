@@ -131,6 +131,19 @@ describe("ArenaApiClient", () => {
     await expect(api.getHealth()).rejects.toBeInstanceOf(ApiError);
   });
 
+  it("supports powerDown endpoint", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: "K7M4P", version: 9 }));
+    const api = new ArenaApiClient({ fetchImpl });
+
+    await api.powerDown("k7m4p", "tok_p1");
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe("/api/games/K7M4P/shutdown");
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
+      token: "tok_p1",
+    });
+  });
+
   it("supports leaveGame and custom map CRUD/vote endpoints", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
