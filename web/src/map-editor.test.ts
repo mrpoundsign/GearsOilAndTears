@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   LOCAL_MAPS_STORAGE_KEY,
   MAP_STRING_PREFIX,
+  adjustExistingTileAt,
   applyEditorTool,
   createStarterCustomMap,
   decodeCustomMapString,
@@ -13,6 +14,7 @@ import {
   loadSavedLocalMaps,
   payloadToBoardView,
   persistSavedLocalMaps,
+  renderEditorGhostMarkup,
   renderMapsWorkshopHtml,
   resizeCustomMap,
   stepEditorWheel,
@@ -106,14 +108,14 @@ describe("map-editor", () => {
     const start = createStarterCustomMap(10, 10);
     const snapshotJson = JSON.stringify(start);
 
-    // Paint wall_n + wall_e on empty cell (2, 2)
-    let next = applyEditorTool(start, 2, 2, "wall_n");
-    next = applyEditorTool(next, 2, 2, "wall_e");
+    // Paint single wall tool with dir N + E on empty cell (2, 2)
+    let next = applyEditorTool(start, 2, 2, "wall", "N");
+    next = applyEditorTool(next, 2, 2, "wall", "E");
     const walledTile = next.tiles.find((t) => t.x === 2 && t.y === 2);
     expect(walledTile?.walls).toBe(WALL_NORTH | WALL_EAST);
 
-    // Toggle wall_n off leaves only wall_e
-    next = applyEditorTool(next, 2, 2, "wall_n");
+    // Toggle wall N off leaves only wall E
+    next = applyEditorTool(next, 2, 2, "wall", "N");
     expect(next.tiles.find((t) => t.x === 2 && t.y === 2)?.walls).toBe(WALL_EAST);
 
     // Painting energy over a walled cell REPLACES it (walls cleared!)
@@ -210,8 +212,8 @@ describe("map-editor", () => {
     // Wheel stepping
     expect(stepEditorWheel("conveyor_cw", "N", 1, 100)).toEqual({ tool: "conveyor_cw", dir: "E", param: 1, changed: true });
     expect(stepEditorWheel("conveyor_cw", "N", 1, -100)).toEqual({ tool: "conveyor_cw", dir: "W", param: 1, changed: true });
-    expect(stepEditorWheel("wall_n", "E", 1, 100)).toEqual({ tool: "wall_e", dir: "E", param: 1, changed: true });
-    expect(stepEditorWheel("wall_n", "E", 1, -100)).toEqual({ tool: "wall_w", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("wall", "N", 1, 100)).toEqual({ tool: "wall", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("wall", "N", 1, -100)).toEqual({ tool: "wall", dir: "W", param: 1, changed: true });
     expect(stepEditorWheel("checkpoint", "E", 5, -100)).toEqual({ tool: "checkpoint", dir: "E", param: 1, changed: true });
     expect(stepEditorWheel("checkpoint", "E", 1, 100)).toEqual({ tool: "checkpoint", dir: "E", param: 5, changed: true });
     expect(stepEditorWheel("spawn", "E", 6, -100)).toEqual({ tool: "spawn", dir: "E", param: 1, changed: true });
@@ -284,7 +286,10 @@ describe("map-editor", () => {
     expect(editorHtml).toContain('id="ed-width"');
     expect(editorHtml).toContain('id="ed-height"');
     expect(editorHtml).toContain('data-action="ed-tool" data-tool="checkpoint"');
-    expect(editorHtml).toContain('data-action="ed-tool" data-tool="wall_n"');
+    expect(editorHtml).toContain('data-action="ed-tool" data-tool="wall"');
+    expect(editorHtml).not.toContain('data-tool="wall_n"');
+    expect((editorHtml.match(/class="ed-tool-btn/g) ?? []).length).toBe(18);
+    expect(editorHtml).toContain('id="editor-ghost-layer"');
     expect(editorHtml).toContain('data-action="ed-tool" data-tool="laser"');
     expect(editorHtml).toContain('data-action="ed-tool" data-tool="erase"');
     expect(editorHtml).not.toContain('data-tool="antenna"');
@@ -417,5 +422,76 @@ describe("map-editor", () => {
     expect(savedHtml).toContain(`data-action="local-play" data-local-id="${first.saved.id}"`);
     expect(savedHtml).toContain(`data-action="local-delete" data-local-id="${first.saved.id}"`);
     expect(savedHtml).toMatch(new RegExp(`data-action="local-play" data-local-id="${withDraft.saved.id}" disabled`));
+  });
+
+  it("renders placement ghost markup and rotates/renumbers matching tiles in-place with safe swap", () => {
+    const ghost = renderEditorGhostMarkup(3, 4, "conveyor_cw", "E", 1, [1, 3, 5]);
+    expect(ghost).toContain('data-ghost-x="3"');
+    expect(ghost).toContain('data-ghost-y="4"');
+    expect(ghost).toContain('pointer-events="none"');
+    expect(ghost).toContain('stroke="#38bdf8"');
+    expect(ghost).toContain("<path ");
+
+    const eraseGhost = renderEditorGhostMarkup(1, 2, "erase", "N", 1, [1, 3, 5]);
+    expect(eraseGhost).toContain('stroke="#f43f5e"');
+
+    const wallGhost = renderEditorGhostMarkup(2, 2, "wall", "S", 1, [1, 3, 5]);
+    expect(wallGhost).toContain('y="48"');
+
+    // In-place rotation for matching directional tiles & lasers (immutable)
+    let base = createStarterCustomMap(10, 10);
+    base = applyEditorTool(base, 4, 4, "conveyor_cw", "E");
+    base = applyEditorTool(base, 4, 5, "express_conveyor_ccw", "N");
+    base = applyEditorTool(base, 4, 6, "push_panel", "W", 1, [2, 4]);
+    base = applyEditorTool(base, 8, 8, "laser", "S");
+    const snap = JSON.stringify(base);
+
+    const rotConv = adjustExistingTileAt(base, 4, 4, "conveyor", 100);
+    expect(rotConv.adjusted).toBe(true);
+    expect(rotConv.dir).toBe("S");
+    expect(rotConv.payload.tiles.find((t) => t.x === 4 && t.y === 4)).toMatchObject({ dir: "S", turn: "cw" });
+    expect(JSON.stringify(base)).toBe(snap);
+
+    const rotExpr = adjustExistingTileAt(base, 4, 5, "express_conveyor", -100);
+    expect(rotExpr.adjusted).toBe(true);
+    expect(rotExpr.dir).toBe("W");
+    expect(rotExpr.payload.tiles.find((t) => t.x === 4 && t.y === 5)).toMatchObject({ dir: "W", turn: "ccw" });
+
+    const rotPush = adjustExistingTileAt(base, 4, 6, "push_panel", 100);
+    expect(rotPush.adjusted).toBe(true);
+    expect(rotPush.dir).toBe("N");
+    expect(rotPush.payload.tiles.find((t) => t.x === 4 && t.y === 6)?.registers).toEqual([2, 4]);
+
+    const rotLaser = adjustExistingTileAt(base, 8, 8, "laser", -100);
+    expect(rotLaser.adjusted).toBe(true);
+    expect(rotLaser.dir).toBe("E");
+    expect(rotLaser.payload.lasers.find((l) => l.x === 8 && l.y === 8)?.dir).toBe("E");
+
+    const rebootTile = base.tiles.find((t) => t.kind === "reboot")!;
+    const rotReboot = adjustExistingTileAt(base, rebootTile.x, rebootTile.y, "reboot", 100);
+    expect(rotReboot.adjusted).toBe(true);
+    expect(rotReboot.dir).toBe("S");
+
+    // Non-matching tile or empty cell returns adjusted: false
+    expect(adjustExistingTileAt(base, 4, 4, "pit", 100).adjusted).toBe(false);
+    expect(adjustExistingTileAt(base, 4, 4, "laser", 100).adjusted).toBe(false);
+    expect(adjustExistingTileAt(base, 7, 7, "conveyor", 100).adjusted).toBe(false);
+
+    // Safe swap on numbered tiles (checkpoint 1..5 & spawn 1..6)
+    const cp1 = base.tiles.find((t) => t.kind === "checkpoint" && t.param === 1)!;
+    const cp2 = base.tiles.find((t) => t.kind === "checkpoint" && t.param === 2)!;
+    const swappedCp = adjustExistingTileAt(base, cp1.x, cp1.y, "checkpoint", -100);
+    expect(swappedCp.adjusted).toBe(true);
+    expect(swappedCp.param).toBe(2);
+    expect(swappedCp.payload.tiles.find((t) => t.x === cp1.x && t.y === cp1.y)?.param).toBe(2);
+    expect(swappedCp.payload.tiles.find((t) => t.x === cp2.x && t.y === cp2.y)?.param).toBe(1);
+
+    const sp1 = base.tiles.find((t) => t.kind === "spawn" && t.param === 1)!;
+    const sp6 = base.tiles.find((t) => t.kind === "spawn" && t.param === 6)!;
+    const swappedSp = adjustExistingTileAt(base, sp1.x, sp1.y, "spawn", 100);
+    expect(swappedSp.adjusted).toBe(true);
+    expect(swappedSp.param).toBe(6);
+    expect(swappedSp.payload.tiles.find((t) => t.x === sp1.x && t.y === sp1.y)?.param).toBe(6);
+    expect(swappedSp.payload.tiles.find((t) => t.x === sp6.x && t.y === sp6.y)?.param).toBe(1);
   });
 });

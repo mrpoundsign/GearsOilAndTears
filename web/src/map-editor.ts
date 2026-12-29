@@ -42,15 +42,11 @@ export type EditorTool =
   | "conveyor_ccw"
   | "express_conveyor_cw"
   | "express_conveyor_ccw"
-  | "wall_n"
-  | "wall_e"
-  | "wall_s"
-  | "wall_w"
+  | "wall"
   | "laser"
   | "erase";
 
 const DIR_CYCLE: readonly Dir[] = ["N", "E", "S", "W"];
-const WALL_CYCLE: readonly EditorTool[] = ["wall_n", "wall_e", "wall_s", "wall_w"];
 const DIRECTIONAL_TOOLS = new Set<EditorTool>([
   "conveyor",
   "conveyor_cw",
@@ -59,6 +55,7 @@ const DIRECTIONAL_TOOLS = new Set<EditorTool>([
   "express_conveyor_cw",
   "express_conveyor_ccw",
   "push_panel",
+  "wall",
   "laser",
   "reboot",
 ]);
@@ -119,13 +116,6 @@ export function stepEditorWheel(
     return { tool, dir: nextDir, param, changed: nextDir !== dir };
   }
 
-  const wallIdx = WALL_CYCLE.indexOf(tool);
-  if (wallIdx >= 0) {
-    const step = deltaY > 0 ? 1 : -1;
-    const nextTool = WALL_CYCLE[(wallIdx + step + WALL_CYCLE.length) % WALL_CYCLE.length];
-    return { tool: nextTool, dir, param, changed: nextTool !== tool };
-  }
-
   if (tool === "checkpoint" || tool === "spawn") {
     const max = tool === "checkpoint" ? 5 : 6;
     const cur = Math.max(1, Math.min(max, Math.trunc(param) || 1));
@@ -138,6 +128,92 @@ export function stepEditorWheel(
   }
 
   return { tool, dir, param, changed: false };
+}
+
+export function adjustExistingTileAt(
+  payload: CustomMapPayload,
+  x: number,
+  y: number,
+  tool: EditorTool,
+  deltaY: number,
+): { payload: CustomMapPayload; dir?: Dir; param?: number; adjusted: boolean } {
+  if (
+    deltaY === 0 ||
+    x < 0 ||
+    y < 0 ||
+    x >= payload.width ||
+    y >= payload.height
+  ) {
+    return { payload, adjusted: false };
+  }
+
+  // Laser in-place rotation
+  if (tool === "laser") {
+    const lIdx = payload.lasers.findIndex((l) => l.x === x && l.y === y);
+    if (lIdx < 0) return { payload, adjusted: false };
+    const step = deltaY > 0 ? 1 : -1;
+    const curDir = payload.lasers[lIdx].dir;
+    const nextDir = DIR_CYCLE[(DIR_CYCLE.indexOf(curDir) + step + 4) % 4];
+    const nextLasers = payload.lasers.map((l, i) => (i === lIdx ? { ...l, dir: nextDir } : { ...l }));
+    return {
+      payload: { ...payload, tiles: payload.tiles.map((t) => ({ ...t })), lasers: nextLasers },
+      dir: nextDir,
+      adjusted: true,
+    };
+  }
+
+  const tIdx = payload.tiles.findIndex((t) => t.x === x && t.y === y);
+  if (tIdx < 0) return { payload, adjusted: false };
+  const tile = payload.tiles[tIdx];
+
+  // Numbered tiles (checkpoint 1..5, spawn 1..6) — safe swap with existing holder
+  if (
+    (tool === "checkpoint" && tile.kind === "checkpoint") ||
+    (tool === "spawn" && tile.kind === "spawn")
+  ) {
+    const max = tool === "checkpoint" ? 5 : 6;
+    const oldParam = Math.max(1, Math.min(max, Math.trunc(tile.param ?? 1) || 1));
+    const nextParam =
+      deltaY < 0
+        ? (oldParam % max) + 1
+        : ((oldParam - 2 + max) % max) + 1;
+    const nextTiles = payload.tiles.map((t, i) => {
+      const copy: CustomMapTileDto = { ...t, registers: t.registers ? [...t.registers] : undefined };
+      if (i === tIdx) {
+        copy.param = nextParam;
+      } else if (t.kind === tile.kind && Math.trunc(t.param ?? 0) === nextParam) {
+        copy.param = oldParam;
+      }
+      return copy;
+    });
+    return {
+      payload: { ...payload, tiles: nextTiles, lasers: payload.lasers.map((l) => ({ ...l })) },
+      param: nextParam,
+      adjusted: true,
+    };
+  }
+
+  // Directional tiles matching active brush
+  const isMatch =
+    ((tool === "conveyor" || tool === "conveyor_cw" || tool === "conveyor_ccw") && tile.kind === "conveyor") ||
+    ((tool === "express_conveyor" || tool === "express_conveyor_cw" || tool === "express_conveyor_ccw") && tile.kind === "express_conveyor") ||
+    (tool === "push_panel" && tile.kind === "push_panel") ||
+    (tool === "reboot" && tile.kind === "reboot");
+  if (!isMatch) return { payload, adjusted: false };
+
+  const curDir: Dir = tile.dir ?? "N";
+  const step = deltaY > 0 ? 1 : -1;
+  const nextDir = DIR_CYCLE[(DIR_CYCLE.indexOf(curDir) + step + 4) % 4];
+  const nextTiles = payload.tiles.map((t, i) => {
+    const copy: CustomMapTileDto = { ...t, registers: t.registers ? [...t.registers] : undefined };
+    if (i === tIdx) copy.dir = nextDir;
+    return copy;
+  });
+  return {
+    payload: { ...payload, tiles: nextTiles, lasers: payload.lasers.map((l) => ({ ...l })) },
+    dir: nextDir,
+    adjusted: true,
+  };
 }
 
 export type MapsTab = "browse" | "saved" | "editor";
@@ -154,6 +230,7 @@ export interface MapsWorkshopOptions {
   sort?: MapsSortMode;
   editorMap: CustomMapPayload;
   editorLocalId?: string | null;
+  editorHoverCell?: { x: number; y: number } | null;
   editorTool: EditorTool;
   editorDir: Dir;
   editorParam: number;
@@ -722,13 +799,13 @@ export function applyEditorTool(
   const existing = tileIdx >= 0 ? nextTiles[tileIdx] : null;
   const existingWalls = (existing?.walls ?? 0) & 15;
 
-  if (tool === "wall_n" || tool === "wall_e" || tool === "wall_s" || tool === "wall_w") {
+  if (tool === "wall") {
     const bit =
-      tool === "wall_n"
+      dir === "N"
         ? WALL_NORTH
-        : tool === "wall_e"
+        : dir === "E"
           ? WALL_EAST
-          : tool === "wall_s"
+          : dir === "S"
             ? WALL_SOUTH
             : WALL_WEST;
     const nextWalls = existingWalls ^ bit;
@@ -962,11 +1039,8 @@ const EDITOR_PALETTE_TOOLS: readonly PaletteToolDef[] = [
   { id: "checkpoint", label: "Checkpt", iconSvg: renderTileLegendSvg("checkpoint", 24) },
   { id: "reboot", label: "Reboot", iconSvg: renderTileLegendSvg("reboot", 24) },
   { id: "laser", label: "Laser", iconSvg: renderLaserToolSvg() },
+  { id: "wall", label: "Wall", iconSvg: renderWallToolSvg("N") },
   { id: "erase", label: "Erase", iconSvg: renderEraseToolSvg() },
-  { id: "wall_n", label: "Wall ↑", iconSvg: renderWallToolSvg("N") },
-  { id: "wall_e", label: "Wall →", iconSvg: renderWallToolSvg("E") },
-  { id: "wall_s", label: "Wall ↓", iconSvg: renderWallToolSvg("S") },
-  { id: "wall_w", label: "Wall ←", iconSvg: renderWallToolSvg("W") },
 ];
 
 function renderActiveBrushPreviewSvg(
@@ -996,14 +1070,8 @@ function renderActiveBrushPreviewSvg(
       return renderTileLegendSvg("spawn", 28, "", "N", Math.max(1, Math.min(6, param)));
     case "reboot":
       return renderTileLegendSvg(tool, 28, "", dir);
-    case "wall_n":
-      return renderWallToolSvg("N").replace(/width="24" height="24"/, 'width="28" height="28"');
-    case "wall_e":
-      return renderWallToolSvg("E").replace(/width="24" height="24"/, 'width="28" height="28"');
-    case "wall_s":
-      return renderWallToolSvg("S").replace(/width="24" height="24"/, 'width="28" height="28"');
-    case "wall_w":
-      return renderWallToolSvg("W").replace(/width="24" height="24"/, 'width="28" height="28"');
+    case "wall":
+      return renderWallToolSvg(dir).replace(/width="24" height="24"/, 'width="28" height="28"');
     case "laser":
       return renderLaserToolSvg().replace(/width="24" height="24"/, 'width="28" height="28"');
     case "erase":
@@ -1027,9 +1095,6 @@ function formatActiveBrushHint(
   if (DIRECTIONAL_TOOLS.has(tool)) {
     return `${label} ${dirToArrow(dir)} · Scroll wheel to rotate`;
   }
-  if (WALL_CYCLE.includes(tool)) {
-    return `${label} · Scroll wheel to rotate`;
-  }
   if (tool === "checkpoint") {
     return `${label} #${Math.max(1, Math.min(5, param))} · Scroll wheel to change #`;
   }
@@ -1039,7 +1104,37 @@ function formatActiveBrushHint(
   return `Click any tile to place ${label}`;
 }
 
-function renderEditorGridSvg(payload: CustomMapPayload): string {
+export function renderEditorGhostMarkup(
+  x: number,
+  y: number,
+  tool: EditorTool,
+  dir: Dir,
+  param: number,
+  pushRegs: readonly number[],
+): string {
+  const tx = BOARD_PAD + x * TILE_SIZE;
+  const ty = BOARD_PAD + y * TILE_SIZE;
+  const stroke = tool === "erase" ? "#f43f5e" : "#38bdf8";
+  const brushSvg = renderActiveBrushPreviewSvg(tool, dir, param, pushRegs)
+    .replace(/width="28" height="28"/, `x="${tx}" y="${ty}" width="${TILE_SIZE}" height="${TILE_SIZE}"`);
+  return [
+    `<g class="ed-ghost" data-ghost-x="${x}" data-ghost-y="${y}" pointer-events="none">`,
+    `<g opacity="0.62">${brushSvg}</g>`,
+    `<rect x="${tx + 1.5}" y="${ty + 1.5}" width="${TILE_SIZE - 3}" height="${TILE_SIZE - 3}" fill="none" stroke="${stroke}" stroke-width="2.5" stroke-dasharray="5 3"/>`,
+    `</g>`,
+  ].join("");
+}
+
+function renderEditorGridSvg(
+  payload: CustomMapPayload,
+  opts?: {
+    hoverCell?: { x: number; y: number } | null;
+    tool: EditorTool;
+    dir: Dir;
+    param: number;
+    pushRegs: readonly number[];
+  },
+): string {
   const board = payloadToBoardView(payload, "editor-preview");
   const baseSvg = renderBoardSvg({ board, players: [], showCoords: true });
   const hitRects: string[] = [];
@@ -1052,9 +1147,19 @@ function renderEditorGridSvg(payload: CustomMapPayload): string {
       );
     }
   }
+  const hover = opts?.hoverCell ?? null;
+  const ghostMarkup =
+    opts &&
+    hover &&
+    hover.x >= 0 &&
+    hover.y >= 0 &&
+    hover.x < board.width &&
+    hover.y < board.height
+      ? renderEditorGhostMarkup(hover.x, hover.y, opts.tool, opts.dir, opts.param, opts.pushRegs)
+      : "";
   return baseSvg.replace(
     "</svg>",
-    `<g class="layer-editor-hit">${hitRects.join("")}</g></svg>`,
+    `<g class="layer-editor-ghost" id="editor-ghost-layer" pointer-events="none">${ghostMarkup}</g><g class="layer-editor-hit">${hitRects.join("")}</g></svg>`,
   );
 }
 
@@ -1250,7 +1355,7 @@ function renderEditorTabHtml(opts: MapsWorkshopOptions): string {
       </div>
 
       <div class="ed-section">
-        <span class="ed-section-label">Direction (Belts / Pusher / Laser / Reboot)</span>
+        <span class="ed-section-label">Direction (Belts / Pusher / Wall / Laser / Reboot)</span>
         <div class="ed-btn-row">${dirHtml}</div>
       </div>
 
@@ -1294,7 +1399,13 @@ function renderEditorTabHtml(opts: MapsWorkshopOptions): string {
           <span class="ed-canvas-hint">${escapeHtml(formatActiveBrushHint(opts.editorTool, opts.editorDir, opts.editorParam, opts.editorPushRegs))}</span>
         </div>
       </div>
-      <div class="ed-svg-wrap">${renderEditorGridSvg(map)}</div>
+      <div class="ed-svg-wrap">${renderEditorGridSvg(map, {
+        hoverCell: opts.editorHoverCell,
+        tool: opts.editorTool,
+        dir: opts.editorDir,
+        param: opts.editorParam,
+        pushRegs: opts.editorPushRegs,
+      })}</div>
     </section>
   </div>`;
 }

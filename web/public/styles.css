@@ -4169,9 +4169,7 @@ body.obs-mode .board-svg-wrap svg {
 }
 
 .ed-hit-cell:hover {
-  fill: rgba(56, 189, 248, 0.18);
-  stroke: #38bdf8;
-  stroke-width: 2;
+  fill: rgba(56, 189, 248, 0.06);
 }
 
 @media (max-width: 960px) {

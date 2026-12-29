@@ -1,6 +1,7 @@
 import { ApiError, defaultApi } from "./api";
 import { BoardAnimator } from "./board-animator";
 import {
+  adjustExistingTileAt,
   applyEditorTool,
   createStarterCustomMap,
   decodeCustomMapString,
@@ -10,6 +11,7 @@ import {
   isSavedLocalMapPlayable,
   loadSavedLocalMaps,
   persistSavedLocalMaps,
+  renderEditorGhostMarkup,
   renderMapsWorkshopHtml,
   resizeCustomMap,
   savedLocalMapToBoardView,
@@ -113,6 +115,7 @@ interface AppState {
   mapsSort: MapsSortMode;
   editorMap: CustomMapPayload;
   editorLocalId: string | null;
+  editorHoverCell: { x: number; y: number } | null;
   editorTool: EditorTool;
   editorDir: Dir;
   editorParam: number;
@@ -177,6 +180,7 @@ const state: AppState = {
   mapsSort: "votes",
   editorMap: createStarterCustomMap(10, 10),
   editorLocalId: null,
+  editorHoverCell: null,
   editorTool: "conveyor",
   editorDir: "E",
   editorParam: 1,
@@ -1197,6 +1201,7 @@ function renderLandingHtml(): string {
         notice: state.mapsNotice ?? undefined,
         editorMap: state.editorMap,
         editorLocalId: state.editorLocalId,
+        editorHoverCell: state.editorHoverCell,
         editorTool: state.editorTool,
         editorDir: state.editorDir,
         editorParam: state.editorParam,
@@ -2938,11 +2943,52 @@ function bindEvents(): void {
 
   const root = $("app-root");
 
+  root.addEventListener("pointermove", (e) => {
+    if (state.game || state.landingPage !== "maps" || state.mapsTab !== "editor") return;
+    const cell = (e.target as Element | null)?.closest<SVGElement>(".ed-hit-cell");
+    const ghostLayer = document.getElementById("editor-ghost-layer");
+    if (!cell) {
+      if (state.editorHoverCell !== null) {
+        state.editorHoverCell = null;
+        if (ghostLayer) ghostLayer.innerHTML = "";
+      }
+      return;
+    }
+    const gx = Number(cell.dataset.gridX);
+    const gy = Number(cell.dataset.gridY);
+    if (Number.isNaN(gx) || Number.isNaN(gy)) return;
+    if (state.editorHoverCell && state.editorHoverCell.x === gx && state.editorHoverCell.y === gy) {
+      return;
+    }
+    state.editorHoverCell = { x: gx, y: gy };
+    if (ghostLayer) {
+      ghostLayer.innerHTML = renderEditorGhostMarkup(
+        gx,
+        gy,
+        state.editorTool,
+        state.editorDir,
+        state.editorParam,
+        state.editorPushRegs,
+      );
+    }
+  });
+
+  root.addEventListener("pointerout", (e) => {
+    if (state.game || state.landingPage !== "maps" || state.mapsTab !== "editor") return;
+    const related = e.relatedTarget as Element | null;
+    if (related && related.closest(".ed-svg-wrap")) return;
+    if (state.editorHoverCell !== null) {
+      state.editorHoverCell = null;
+      const ghostLayer = document.getElementById("editor-ghost-layer");
+      if (ghostLayer) ghostLayer.innerHTML = "";
+    }
+  });
+
   root.addEventListener(
     "wheel",
     (e) => {
       if (state.game || state.landingPage !== "maps" || state.mapsTab !== "editor") return;
-      const target = e.target as HTMLElement | null;
+      const target = e.target as Element | null;
       if (!target || !target.closest(".ed-svg-wrap, .maps-editor-canvas")) return;
       if (e.deltaY === 0) return;
       if (e.shiftKey && state.editorTool === "push_panel") {
@@ -2950,6 +2996,28 @@ function bindEvents(): void {
         state.editorPushRegs = invertPushRegisters(state.editorPushRegs);
         render();
         return;
+      }
+      const cellEl = target.closest<SVGElement>(".ed-hit-cell");
+      const hover = cellEl
+        ? { x: Number(cellEl.dataset.gridX), y: Number(cellEl.dataset.gridY) }
+        : state.editorHoverCell;
+      if (hover && !Number.isNaN(hover.x) && !Number.isNaN(hover.y)) {
+        state.editorHoverCell = hover;
+        const adj = adjustExistingTileAt(
+          state.editorMap,
+          hover.x,
+          hover.y,
+          state.editorTool,
+          e.deltaY,
+        );
+        if (adj.adjusted) {
+          e.preventDefault();
+          state.editorMap = adj.payload;
+          if (adj.dir !== undefined) state.editorDir = adj.dir;
+          if (adj.param !== undefined) state.editorParam = adj.param;
+          render();
+          return;
+        }
       }
       const res = stepEditorWheel(state.editorTool, state.editorDir, state.editorParam, e.deltaY);
       if (res.changed) {
