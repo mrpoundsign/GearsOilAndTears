@@ -178,7 +178,6 @@ const TILE_LEGEND: readonly LegendEntry[] = [
   { kind: "push_panel", name: "Push Panel", desc: "Pushes on listed register numbers (2.4)." },
   { kind: "energy", name: "Energy Pad", desc: "Gain +1 Energy when ending a register here." },
   { kind: "reboot", name: "Reboot Pad", desc: "Recovery spot after a pit, wall exit, or Reboot Fault." },
-  { kind: "antenna", name: "Priority Antenna", desc: "Measures turn order distance & tie-break." },
   { kind: "spawn", name: "Spawn Bay", desc: "Starting dock numbered 1 through 6." },
   { kind: "checkpoint", name: "Checkpoint", desc: "Touch 1 → 2 → 3 → ... in order to win." },
 ];
@@ -191,8 +190,17 @@ export interface RoundLegendStep {
   iconSvg: string;
 }
 
-function renderLegendCustomIcon(kind: "programming" | "card" | "board_laser" | "robot_laser" | "cleanup"): string {
+function renderLegendCustomIcon(kind: "programming" | "turn_order" | "card" | "board_laser" | "robot_laser" | "cleanup"): string {
   switch (kind) {
+    case "turn_order":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#101c2d" stroke="#f59e0b" stroke-width="1.4"/>
+        <path d="M 7.5 13 A 6.8 6.8 0 0 1 19.2 9.4" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+        <polygon points="19.6,6.8 21.8,11.2 16.9,10.6" fill="#38bdf8"/>
+        <path d="M 20.5 15 A 6.8 6.8 0 0 1 8.8 18.6" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/>
+        <polygon points="8.4,21.2 6.2,16.8 11.1,17.4" fill="#f59e0b"/>
+        <text x="14" y="17.2" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8.6" font-weight="900" fill="#fef3c7">#1</text>
+      </svg>`;
     case "programming":
       return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
         <rect x="2" y="2" width="24" height="24" rx="5" fill="#101a28" stroke="#38bdf8" stroke-width="1.5"/>
@@ -243,7 +251,7 @@ export const ROUND_LEGEND_STEPS: readonly RoundLegendStep[] = [
     code: "2.1",
     label: "Turn Order",
     caption: "Starts random & rotates each round",
-    iconSvg: renderTileLegendSvg("antenna", 26),
+    iconSvg: renderLegendCustomIcon("turn_order"),
   },
   {
     id: "card",
@@ -414,7 +422,7 @@ function getLegendIconHtml(id: string, size = 20): string {
   return step.iconSvg.replace(/width="26" height="26"/g, `width="${size}" height="${size}"`);
 }
 
-function renderKeySystemIcon(kind: "antenna" | "wall_push" | "reboot" | "energy_fault" | "sabotage" | "shutdown"): string {
+function renderKeySystemIcon(kind: "turn_order" | "wall_push" | "reboot" | "energy_fault" | "sabotage" | "shutdown"): string {
   switch (kind) {
     case "shutdown":
       return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
@@ -422,8 +430,8 @@ function renderKeySystemIcon(kind: "antenna" | "wall_push" | "reboot" | "energy_
         <path d="M 9.2 9.8 A 6.5 6.5 0 1 0 18.8 9.8" fill="none" stroke="#93c5fd" stroke-width="2.2" stroke-linecap="round"/>
         <line x1="14" y1="6.5" x2="14" y2="14" stroke="#93c5fd" stroke-width="2.2" stroke-linecap="round"/>
       </svg>`;
-    case "antenna":
-      return renderTileLegendSvg("antenna", 24);
+    case "turn_order":
+      return renderLegendCustomIcon("turn_order").replace(/width="26" height="26"/, 'width="24" height="24"');
     case "wall_push":
       return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
         <rect x="2" y="2" width="24" height="24" rx="5" fill="#182230" stroke="#eab308" stroke-width="1.4"/>
@@ -560,7 +568,7 @@ export function renderRulesDialogBodyHtml(): string {
       <h3>Key Systems &amp; Tie-Breakers</h3>
       <div class="rules-grid">
         <article class="rule-card">
-          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("antenna")}</span>Rotating Turn Order</h4>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("turn_order")}</span>Rotating Turn Order</h4>
           <p>Turn order starts randomized on Round 1 and rotates who acts <strong>#1 FIRST</strong> each new round. Numbered badges (<strong>#1</strong> gold, #2, #3…) show exact move order on the board and pilot cards.</p>
         </article>
         <article class="rule-card">

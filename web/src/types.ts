@@ -25,7 +25,6 @@ export type TileKind =
   | "push_panel"
   | "energy"
   | "reboot"
-  | "antenna"
   | "spawn"
   | "checkpoint";
 

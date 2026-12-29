@@ -945,8 +945,7 @@ test "engine uses room.custom_board via room_board" {
             })
         }
     }
-    // Antenna at (0, 7) N, Reboot at (0, 6) E, Spawn 1 at (2, 7), Checkpoint 1 at (2, 5).
-    tiles[7 * 8 + 0] = Tile { x: 0, y: 7, kind: .Antenna, dir: .N, turn: "", walls: 0, registers: [], param: 0 }
+    // Reboot at (0, 6) E, Spawn 1 at (2, 7), Checkpoint 1 at (2, 5).
     tiles[6 * 8 + 0] = Tile { x: 0, y: 6, kind: .Reboot, dir: .E, turn: "", walls: 0, registers: [], param: 0 }
     tiles[7 * 8 + 2] = Tile { x: 2, y: 7, kind: .Spawn, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
     tiles[5 * 8 + 2] = Tile { x: 2, y: 5, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }

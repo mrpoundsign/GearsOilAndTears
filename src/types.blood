@@ -55,7 +55,6 @@ pub enum TileKind {
     PushPanel
     Energy
     Reboot
-    Antenna
     Spawn
     Checkpoint
 }

@@ -131,7 +131,6 @@ pub fn validate_and_build_board(payload: CustomMapPayload, id: str) -> Result<(B
         }
     }
 
-    let antenna_count: u64 = 0
     let reboot_count: u64 = 0
     let spawn_count: u64 = 0
     let spawn_seen: Vec<bool> = Vec.filled(6, false)
@@ -145,6 +144,7 @@ pub fn validate_and_build_board(payload: CustomMapPayload, id: str) -> Result<(B
         if dto.x >= w || dto.y >= h {
             return .Err("Tile coordinates out of bounds")
         }
+        if dto.kind == "antenna" { continue }
         let .Some(tk) = str_to_tile_kind(dto.kind) else {
             return .Err("Unknown tile kind in map")
         }
@@ -159,7 +159,6 @@ pub fn validate_and_build_board(payload: CustomMapPayload, id: str) -> Result<(B
         }
 
         match tk {
-            .Antenna => { antenna_count += 1 }
             .Reboot => { reboot_count += 1 }
             .Spawn => {
                 if dto.param < 1 || dto.param > 6 {
@@ -211,9 +210,6 @@ pub fn validate_and_build_board(payload: CustomMapPayload, id: str) -> Result<(B
         }
     }
 
-    if antenna_count > 1 {
-        return .Err("Map may have at most 1 Priority Antenna")
-    }
     if reboot_count != 1 {
         return .Err("Map must have exactly 1 Reboot Pad")
     }

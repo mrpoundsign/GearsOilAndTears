@@ -243,19 +243,6 @@ function renderTileBody(tile: TileView): string {
         `<text x="32" y="55" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8" font-weight="800" fill="#fde68a">RBT</text>`,
       ].join("");
     }
-    case "antenna": {
-      const deg = dirToDegrees(tile.dir);
-      return [
-        `<rect x="0" y="0" width="64" height="64" fill="#17253a"/>`,
-        `<polygon points="22,6 42,6 58,22 58,42 42,58 22,58 6,42 6,22" fill="#0f1b2d" stroke="#38bdf8" stroke-width="2.5"/>`,
-        `<circle cx="32" cy="32" r="18" fill="none" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.7"/>`,
-        `<circle cx="32" cy="32" r="11" fill="none" stroke="#7dd3fc" stroke-width="1.5"/>`,
-        `<g transform="rotate(${deg} 32 32)">`,
-        `<polygon points="32,10 39,24 25,24" fill="#f59e0b"/>`,
-        `</g>`,
-        `<circle cx="32" cy="32" r="5" fill="#38bdf8"/>`,
-      ].join("");
-    }
     case "spawn": {
       const label = tile.param > 0 ? String(tile.param) : "";
       return [
@@ -587,16 +574,23 @@ export function renderBoardPreviewSvg(summary: BoardSummaryView, boardData?: Boa
   ].join("");
 }
 
-export function renderTileLegendSvg(kind: TileKind, size = 40): string {
+export function renderTileLegendSvg(
+  kind: TileKind,
+  size = 40,
+  turn: TileTurn = "",
+  dir?: Dir,
+  param?: number,
+  registers?: readonly number[],
+): string {
   const sample: TileView = {
     x: 0,
     y: 0,
     kind,
-    dir: kind === "push_panel" ? "N" : "E",
-    turn: "",
+    dir: dir ?? (kind === "push_panel" ? "N" : "E"),
+    turn,
     walls: 0,
-    registers: kind === "push_panel" ? [1, 3, 5] : [],
-    param: kind === "checkpoint" ? 1 : kind === "spawn" ? 1 : 0,
+    registers: registers ? [...registers] : kind === "push_panel" ? [1, 3, 5] : [],
+    param: param ?? (kind === "checkpoint" || kind === "spawn" ? 1 : 0),
   };
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">`,

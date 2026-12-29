@@ -25,7 +25,6 @@ const ALL_TILE_KINDS: TileKind[] = [
   "push_panel",
   "energy",
   "reboot",
-  "antenna",
   "spawn",
   "checkpoint",
 ];
@@ -39,7 +38,7 @@ function makeSampleBoard(): BoardView {
     height: 3,
     checkpoint_count: 2,
     description: "Compact test arena covering every tile type.",
-    tiles: ALL_TILE_KINDS.map((kind, i) => ({
+    tiles: [...ALL_TILE_KINDS, "floor" as TileKind].map((kind, i) => ({
       x: i % 4,
       y: Math.floor(i / 4),
       kind,

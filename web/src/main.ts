@@ -5,8 +5,10 @@ import {
   createStarterCustomMap,
   decodeCustomMapString,
   encodeCustomMapString,
+  invertPushRegisters,
   renderMapsWorkshopHtml,
   resizeCustomMap,
+  stepEditorWheel,
   type EditorTool,
   type MapsSortMode,
   type MapsTab,
@@ -2872,6 +2874,31 @@ function bindEvents(): void {
 
   const root = $("app-root");
 
+  root.addEventListener(
+    "wheel",
+    (e) => {
+      if (state.game || state.landingPage !== "maps" || state.mapsTab !== "editor") return;
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.closest(".ed-svg-wrap, .maps-editor-canvas")) return;
+      if (e.deltaY === 0) return;
+      if (e.shiftKey && state.editorTool === "push_panel") {
+        e.preventDefault();
+        state.editorPushRegs = invertPushRegisters(state.editorPushRegs);
+        render();
+        return;
+      }
+      const res = stepEditorWheel(state.editorTool, state.editorDir, state.editorParam, e.deltaY);
+      if (res.changed) {
+        e.preventDefault();
+        state.editorTool = res.tool;
+        state.editorDir = res.dir;
+        state.editorParam = res.param;
+        render();
+      }
+    },
+    { passive: false },
+  );
+
   root.addEventListener("input", (e) => {
     const target = e.target as HTMLInputElement | null;
     if (!target) return;
@@ -3115,6 +3142,9 @@ function bindEvents(): void {
         const tool = btn.dataset.tool as EditorTool | undefined;
         if (tool) {
           state.editorTool = tool;
+          if (tool === "checkpoint") {
+            state.editorParam = Math.min(5, Math.max(1, state.editorParam));
+          }
           render();
         }
         break;
@@ -3147,6 +3177,10 @@ function bindEvents(): void {
         }
         break;
       }
+      case "ed-push-invert":
+        state.editorPushRegs = invertPushRegisters(state.editorPushRegs);
+        render();
+        break;
       case "ed-cell": {
         const gx = Number(btn.dataset.gridX);
         const gy = Number(btn.dataset.gridY);

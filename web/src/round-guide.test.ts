@@ -108,9 +108,9 @@ describe("round-guide", () => {
     expect(html).toContain('aria-label="Reboot Fault card (Fault)"');
     expect(html).toContain('aria-label="Feedback Loop card (Fault)"');
 
-    // Arena Tile Legend has all 12 tiles + Wall + Board Laser = 14 swatches
+    // Arena Tile Legend has all 11 tiles + Wall + Board Laser = 13 swatches
     const swatchMatches = html.match(/class="legend-swatch"><svg /g) ?? [];
-    expect(swatchMatches.length).toBe(14);
+    expect(swatchMatches.length).toBe(13);
     expect(html).toContain("<strong>Wall</strong>");
     expect(html).toContain("<strong>Board Laser</strong>");
 

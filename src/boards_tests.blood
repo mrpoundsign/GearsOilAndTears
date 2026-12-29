@@ -11,7 +11,6 @@ priv fn check_board_invariants(id: str, expected_w: u64, expected_h: u64, expect
     assert(b.tiles.len() == b.width * b.height)
 
     let spawn_count: u64 = 0
-    let antenna_count: u64 = 0
     let reboot_count: u64 = 0
     let cp_seen: Vec<bool> = Vec.filled(expected_cps, false)
 
@@ -43,7 +42,6 @@ priv fn check_board_invariants(id: str, expected_w: u64, expected_h: u64, expect
                 assert(tv.param >= 1 && tv.param <= 6)
                 spawn_count += 1
             }
-            .Antenna => { antenna_count += 1 }
             .Reboot => { reboot_count += 1 }
             .Checkpoint => {
                 assert(tv.param >= 1 && tv.param <= expected_cps)
@@ -61,7 +59,6 @@ priv fn check_board_invariants(id: str, expected_w: u64, expected_h: u64, expect
     }
 
     assert(spawn_count >= 6)
-    assert(antenna_count == 1)
     assert(reboot_count == 1)
     for c in 0..expected_cps {
         assert(cp_seen[c])

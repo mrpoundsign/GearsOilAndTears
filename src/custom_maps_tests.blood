@@ -9,7 +9,6 @@ priv fn sample_custom_payload(name: str, author: str, desc: str) -> CustomMapPay
         width: 10
         height: 10
         tiles: [
-            CustomMapTileDto { x: 0, y: 9, kind: "antenna", dir: "N" }
             CustomMapTileDto { x: 9, y: 9, kind: "reboot", dir: "N" }
             CustomMapTileDto { x: 2, y: 9, kind: "spawn", dir: "N", param: 1 }
             CustomMapTileDto { x: 3, y: 9, kind: "spawn", dir: "N", param: 2 }
@@ -42,7 +41,7 @@ test "custom_map_encode_decode_roundtrip" {
         assert(p.name == "Neon Alley")
         assert(p.author == "Alice")
         assert(p.width == 10 && p.height == 10)
-        assert(p.tiles.len() == 11)
+        assert(p.tiles.len() == 10)
         assert(p.lasers.len() == 1)
     }
 
@@ -68,34 +67,19 @@ test "custom_map_validation_rules" {
     bad_w.width = 5
     assert(validate_and_build_board(bad_w, "cm_bw").is_err())
 
-    // Zero antennas is now valid.
-    let no_ant = sample_custom_payload("No Antenna", "Bob", "")
-    no_ant.tiles = [
-        CustomMapTileDto { x: 9, y: 9, kind: "reboot", dir: "N" }
-        CustomMapTileDto { x: 2, y: 9, kind: "spawn", dir: "N", param: 1 }
-        CustomMapTileDto { x: 3, y: 9, kind: "spawn", dir: "N", param: 2 }
-        CustomMapTileDto { x: 2, y: 4, kind: "checkpoint", dir: "N", param: 1 }
-        CustomMapTileDto { x: 7, y: 2, kind: "checkpoint", dir: "N", param: 2 }
-    ]
-    assert(validate_and_build_board(no_ant, "cm_na").is_ok())
-
-    // Two antennas is rejected.
-    let two_ant = sample_custom_payload("Two Antennas", "Bob", "")
-    two_ant.tiles = [
-        CustomMapTileDto { x: 0, y: 9, kind: "antenna", dir: "N" }
-        CustomMapTileDto { x: 1, y: 9, kind: "antenna", dir: "N" }
-        CustomMapTileDto { x: 9, y: 9, kind: "reboot", dir: "N" }
-        CustomMapTileDto { x: 2, y: 9, kind: "spawn", dir: "N", param: 1 }
-        CustomMapTileDto { x: 3, y: 9, kind: "spawn", dir: "N", param: 2 }
-        CustomMapTileDto { x: 2, y: 4, kind: "checkpoint", dir: "N", param: 1 }
-        CustomMapTileDto { x: 7, y: 2, kind: "checkpoint", dir: "N", param: 2 }
-    ]
-    assert(validate_and_build_board(two_ant, "cm_2a").is_err())
+    // Legacy antenna tile is accepted and treated as empty floor.
+    let legacy_ant = sample_custom_payload("Legacy Antenna", "Bob", "")
+    legacy_ant.tiles.push(CustomMapTileDto { x: 0, y: 9, kind: "antenna", dir: "N" })
+    let leg_res = validate_and_build_board(legacy_ant, "cm_leg")
+    assert(leg_res.is_ok())
+    if leg_res is .Ok(pair) {
+        let (lb, _) = pair
+        assert(lb.tiles[9 * 10 + 0].kind is .Floor)
+    }
 
     // Missing reboot.
     let no_reb = sample_custom_payload("No Reboot", "Bob", "")
     no_reb.tiles = [
-        CustomMapTileDto { x: 0, y: 9, kind: "antenna", dir: "N" }
         CustomMapTileDto { x: 2, y: 9, kind: "spawn", dir: "N", param: 1 }
         CustomMapTileDto { x: 3, y: 9, kind: "spawn", dir: "N", param: 2 }
         CustomMapTileDto { x: 2, y: 4, kind: "checkpoint", dir: "N", param: 1 }
@@ -106,7 +90,6 @@ test "custom_map_validation_rules" {
     // Non-sequential checkpoints (1 and 3, missing 2).
     let gap_cp = sample_custom_payload("Gap CP", "Bob", "")
     gap_cp.tiles = [
-        CustomMapTileDto { x: 0, y: 9, kind: "antenna", dir: "N" }
         CustomMapTileDto { x: 9, y: 9, kind: "reboot", dir: "N" }
         CustomMapTileDto { x: 2, y: 9, kind: "spawn", dir: "N", param: 1 }
         CustomMapTileDto { x: 3, y: 9, kind: "spawn", dir: "N", param: 2 }

@@ -4,10 +4,13 @@ import {
   applyEditorTool,
   createStarterCustomMap,
   decodeCustomMapString,
+  dirToArrow,
   encodeCustomMapString,
+  invertPushRegisters,
   payloadToBoardView,
   renderMapsWorkshopHtml,
   resizeCustomMap,
+  stepEditorWheel,
   validateCustomMap,
 } from "./map-editor";
 import { WALL_EAST, WALL_NORTH, type CustomMapSummaryView } from "./types";
@@ -68,23 +71,6 @@ describe("map-editor", () => {
       validateCustomMap({ ...base, name: "Total " + "sp" + "am arena" }),
     ).toContain("Map metadata contains a disallowed word.");
 
-    const noAntenna = {
-      ...base,
-      tiles: base.tiles.filter((t) => t.kind !== "antenna"),
-    };
-    expect(validateCustomMap(noAntenna)).toEqual([]);
-
-    const twoAntennas = {
-      ...base,
-      tiles: [
-        ...base.tiles.filter((t) => !(t.x === 3 && t.y === 3)),
-        { x: 3, y: 3, kind: "antenna" as const, dir: "N" as const },
-      ],
-    };
-    expect(validateCustomMap(twoAntennas).some((e) => e.includes("at most 1 Priority Antenna"))).toBe(
-      true,
-    );
-
     const badCp = {
       ...base,
       tiles: base.tiles.map((t) =>
@@ -92,9 +78,24 @@ describe("map-editor", () => {
       ),
     };
     expect(validateCustomMap(badCp).some((e) => e.includes("sequentially"))).toBe(true);
+
+    // Legacy GOATMAP1 strings containing kind: "antenna" decode cleanly as floor and validate
+    const legacyRaw = {
+      ...base,
+      tiles: [...base.tiles, { x: 0, y: 5, kind: "antenna", dir: "E" }],
+    };
+    const legacyB64 =
+      MAP_STRING_PREFIX +
+      btoa(JSON.stringify(legacyRaw))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/g, "");
+    const decodedLegacy = decodeCustomMapString(legacyB64);
+    expect(decodedLegacy.tiles.find((t) => t.x === 0 && t.y === 5)?.kind).toBe("floor");
+    expect(validateCustomMap(decodedLegacy)).toEqual([]);
   });
 
-  it("applies tiles, walls, lasers, and erase immutably via applyEditorTool", () => {
+  it("applies tiles, walls, lasers, and erase immutably with replace semantics", () => {
     const start = createStarterCustomMap(10, 10);
     const snapshotJson = JSON.stringify(start);
 
@@ -104,36 +105,65 @@ describe("map-editor", () => {
     const walledTile = next.tiles.find((t) => t.x === 2 && t.y === 2);
     expect(walledTile?.walls).toBe(WALL_NORTH | WALL_EAST);
 
-    // Painting energy preserves existing walls
-    next = applyEditorTool(next, 2, 2, "energy");
-    const energyTile = next.tiles.find((t) => t.x === 2 && t.y === 2);
-    expect(energyTile?.kind).toBe("energy");
-    expect(energyTile?.walls).toBe(WALL_NORTH | WALL_EAST);
-
     // Toggle wall_n off leaves only wall_e
     next = applyEditorTool(next, 2, 2, "wall_n");
     expect(next.tiles.find((t) => t.x === 2 && t.y === 2)?.walls).toBe(WALL_EAST);
 
-    // Add laser, change dir, then toggle off
-    next = applyEditorTool(next, 7, 7, "laser", "W");
-    expect(next.lasers.find((l) => l.x === 7 && l.y === 7)?.dir).toBe("W");
-    next = applyEditorTool(next, 7, 7, "laser", "S");
-    expect(next.lasers.find((l) => l.x === 7 && l.y === 7)?.dir).toBe("S");
-    next = applyEditorTool(next, 7, 7, "laser", "S");
-    expect(next.lasers.find((l) => l.x === 7 && l.y === 7)).toBeUndefined();
+    // Painting energy over a walled cell REPLACES it (walls cleared!)
+    next = applyEditorTool(next, 2, 2, "energy");
+    const energyTile = next.tiles.find((t) => t.x === 2 && t.y === 2);
+    expect(energyTile?.kind).toBe("energy");
+    expect(energyTile?.walls).toBeUndefined();
 
-    // Paint push_panel with custom registers
+    // Paint laser over energy removes the energy tile
+    next = applyEditorTool(next, 2, 2, "laser", "W");
+    expect(next.tiles.find((t) => t.x === 2 && t.y === 2)).toBeUndefined();
+    expect(next.lasers.find((l) => l.x === 2 && l.y === 2)?.dir).toBe("W");
+
+    // Painting laser with different dir rotates it; same dir toggles it off
+    next = applyEditorTool(next, 2, 2, "laser", "S");
+    expect(next.lasers.find((l) => l.x === 2 && l.y === 2)?.dir).toBe("S");
+    next = applyEditorTool(next, 2, 2, "laser", "S");
+    expect(next.lasers.find((l) => l.x === 2 && l.y === 2)).toBeUndefined();
+
+    // Painting pit / floor / conveyor over a laser removes the laser
+    next = applyEditorTool(next, 7, 7, "laser", "E");
+    next = applyEditorTool(next, 7, 7, "pit");
+    expect(next.lasers.find((l) => l.x === 7 && l.y === 7)).toBeUndefined();
+    expect(next.tiles.find((t) => t.x === 7 && t.y === 7)?.kind).toBe("pit");
+
+    next = applyEditorTool(next, 7, 7, "laser", "N");
+    next = applyEditorTool(next, 7, 7, "floor");
+    expect(next.lasers.find((l) => l.x === 7 && l.y === 7)).toBeUndefined();
+    expect(next.tiles.find((t) => t.x === 7 && t.y === 7)).toBeUndefined();
+
+    next = applyEditorTool(next, 7, 7, "laser", "W");
+    next = applyEditorTool(next, 7, 7, "conveyor", "S");
+    expect(next.lasers.find((l) => l.x === 7 && l.y === 7)).toBeUndefined();
+    expect(next.tiles.find((t) => t.x === 7 && t.y === 7)?.kind).toBe("conveyor");
+
+    // Moving unique items removes prior instance cleanly
+    next = applyEditorTool(next, 6, 7, "reboot", "W");
+    expect(next.tiles.filter((t) => t.kind === "reboot")).toHaveLength(1);
+    expect(next.tiles.find((t) => t.kind === "reboot")).toMatchObject({ x: 6, y: 7, dir: "W" });
+
+    next = applyEditorTool(next, 5, 5, "checkpoint", "N", 2);
+    expect(next.tiles.filter((t) => t.kind === "checkpoint" && t.param === 2)).toHaveLength(1);
+    expect(next.tiles.find((t) => t.kind === "checkpoint" && t.param === 2)).toMatchObject({ x: 5, y: 5 });
+
+    next = applyEditorTool(next, 5, 6, "spawn", "N", 1);
+    expect(next.tiles.filter((t) => t.kind === "spawn" && t.param === 1)).toHaveLength(1);
+    expect(next.tiles.find((t) => t.kind === "spawn" && t.param === 1)).toMatchObject({ x: 5, y: 6 });
+
+    // Paint push_panel with custom registers; clicking identical placed pusher inverts them!
     next = applyEditorTool(next, 2, 3, "push_panel", "E", 1, [2, 4]);
-    const pushTile = next.tiles.find((t) => t.x === 2 && t.y === 3);
-    expect(pushTile?.kind).toBe("push_panel");
-    expect(pushTile?.dir).toBe("E");
-    expect(pushTile?.registers).toEqual([2, 4]);
+    expect(next.tiles.find((t) => t.x === 2 && t.y === 3)?.registers).toEqual([2, 4]);
+    next = applyEditorTool(next, 2, 3, "push_panel", "E", 1, [2, 4]);
+    expect(next.tiles.find((t) => t.x === 2 && t.y === 3)?.registers).toEqual([1, 3, 5]);
 
     // Erase removes tile and laser at cell
-    next = applyEditorTool(next, 2, 2, "laser", "N");
-    next = applyEditorTool(next, 2, 2, "erase");
-    expect(next.tiles.find((t) => t.x === 2 && t.y === 2)).toBeUndefined();
-    expect(next.lasers.find((l) => l.x === 2 && l.y === 2)).toBeUndefined();
+    next = applyEditorTool(next, 2, 3, "erase");
+    expect(next.tiles.find((t) => t.x === 2 && t.y === 3)).toBeUndefined();
 
     // Original map was never mutated
     expect(JSON.stringify(start)).toBe(snapshotJson);
@@ -142,6 +172,51 @@ describe("map-editor", () => {
     const shrunk = resizeCustomMap(start, 8, 8);
     expect(shrunk.tiles.every((t) => t.x < 8 && t.y < 8)).toBe(true);
     expect(shrunk.lasers.every((l) => l.x < 8 && l.y < 8)).toBe(true);
+  });
+
+  it("supports curved belts, arrow labels, wheel rotation/stepping, and push register inversion", () => {
+    let map = createStarterCustomMap(10, 10);
+    map = applyEditorTool(map, 3, 3, "conveyor_cw", "E");
+    expect(map.tiles.find((t) => t.x === 3 && t.y === 3)).toMatchObject({ kind: "conveyor", dir: "E", turn: "cw" });
+    map = applyEditorTool(map, 3, 3, "conveyor_ccw", "S");
+    expect(map.tiles.find((t) => t.x === 3 && t.y === 3)).toMatchObject({ kind: "conveyor", dir: "S", turn: "ccw" });
+    map = applyEditorTool(map, 3, 4, "express_conveyor_cw", "W");
+    expect(map.tiles.find((t) => t.x === 3 && t.y === 4)).toMatchObject({ kind: "express_conveyor", dir: "W", turn: "cw" });
+    map = applyEditorTool(map, 3, 5, "express_conveyor_ccw", "N");
+    expect(map.tiles.find((t) => t.x === 3 && t.y === 5)).toMatchObject({ kind: "express_conveyor", dir: "N", turn: "ccw" });
+
+    // Round-trip GOATMAP1 string preserves curved belts
+    const decoded = decodeCustomMapString(encodeCustomMapString(map));
+    expect(decoded.tiles.find((t) => t.x === 3 && t.y === 3)?.turn).toBe("ccw");
+    expect(decoded.tiles.find((t) => t.x === 3 && t.y === 4)?.turn).toBe("cw");
+
+    // Painting straight belt clears turn
+    map = applyEditorTool(map, 3, 3, "conveyor", "N");
+    expect(map.tiles.find((t) => t.x === 3 && t.y === 3)?.turn).toBeUndefined();
+
+    // Direction arrows
+    expect(dirToArrow("N")).toBe("↑");
+    expect(dirToArrow("E")).toBe("→");
+    expect(dirToArrow("S")).toBe("↓");
+    expect(dirToArrow("W")).toBe("←");
+
+    // Wheel stepping
+    expect(stepEditorWheel("conveyor_cw", "N", 1, 100)).toEqual({ tool: "conveyor_cw", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("conveyor_cw", "N", 1, -100)).toEqual({ tool: "conveyor_cw", dir: "W", param: 1, changed: true });
+    expect(stepEditorWheel("wall_n", "E", 1, 100)).toEqual({ tool: "wall_e", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("wall_n", "E", 1, -100)).toEqual({ tool: "wall_w", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("checkpoint", "E", 5, -100)).toEqual({ tool: "checkpoint", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("checkpoint", "E", 1, 100)).toEqual({ tool: "checkpoint", dir: "E", param: 5, changed: true });
+    expect(stepEditorWheel("spawn", "E", 6, -100)).toEqual({ tool: "spawn", dir: "E", param: 1, changed: true });
+    expect(stepEditorWheel("spawn", "E", 1, 100)).toEqual({ tool: "spawn", dir: "E", param: 6, changed: true });
+    expect(stepEditorWheel("pit", "E", 1, 100).changed).toBe(false);
+
+    // Push register inversion
+    expect(invertPushRegisters([1, 3, 5])).toEqual([2, 4]);
+    expect(invertPushRegisters([2, 4])).toEqual([1, 3, 5]);
+    expect(invertPushRegisters([1, 5])).toEqual([2, 3, 4]);
+    expect(invertPushRegisters([2, 3, 4])).toEqual([1, 5]);
+    expect(invertPushRegisters([1, 2, 3, 4, 5])).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("renders both Community Maps browse tab and Map Editor tab cleanly", () => {
@@ -205,6 +280,11 @@ describe("map-editor", () => {
     expect(editorHtml).toContain('data-action="ed-tool" data-tool="wall_n"');
     expect(editorHtml).toContain('data-action="ed-tool" data-tool="laser"');
     expect(editorHtml).toContain('data-action="ed-tool" data-tool="erase"');
+    expect(editorHtml).not.toContain('data-tool="antenna"');
+    expect(editorHtml).toContain('data-action="ed-tool" data-tool="conveyor_cw"');
+    expect(editorHtml).toContain('data-action="ed-push-invert"');
+    expect(editorHtml).toContain('data-action="ed-dir" data-dir="S" aria-label="South" title="South (↓)">↓</button>');
+    expect(editorHtml).toContain('class="ed-brush-preview"');
     expect(editorHtml).toContain('data-action="ed-dir" data-dir="S"');
     expect(editorHtml).toContain('data-action="ed-cell" data-grid-x="0" data-grid-y="0"');
     expect(editorHtml).toContain('data-action="ed-export"');

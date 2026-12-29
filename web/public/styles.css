@@ -4051,6 +4051,34 @@ body.obs-mode .board-svg-wrap svg {
   gap: 0.3rem;
 }
 
+.ed-dir-btn {
+  min-inline-size: 38px;
+  font-size: 1.05rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.ed-invert-btn {
+  margin-inline-start: auto;
+  font-weight: 700;
+}
+
+.ed-brush-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.6rem 0.25rem 0.3rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+}
+
+.ed-brush-preview svg {
+  display: block;
+  flex-shrink: 0;
+  border-radius: 4px;
+}
+
 .ed-action-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

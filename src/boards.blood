@@ -49,7 +49,6 @@ pub fn str_to_tile_kind(s: str) -> Option<TileKind> {
     if s == "push_panel" { return .Some(.PushPanel) }
     if s == "energy" { return .Some(.Energy) }
     if s == "reboot" { return .Some(.Reboot) }
-    if s == "antenna" { return .Some(.Antenna) }
     if s == "spawn" { return .Some(.Spawn) }
     if s == "checkpoint" { return .Some(.Checkpoint) }
     .None
@@ -84,7 +83,6 @@ pub fn tile_kind_to_str(k: TileKind) -> str {
         .PushPanel => "push_panel"
         .Energy => "energy"
         .Reboot => "reboot"
-        .Antenna => "antenna"
         .Spawn => "spawn"
         .Checkpoint => "checkpoint"
     }
@@ -485,7 +483,6 @@ priv fn build_assembly_line() -> Board {
     )
 
     // Starting bay (south row, facing North).
-    set_tile(mut b, 0, 9, .Antenna, .N, "", 0)
     set_tile(mut b, 0, 8, .Reboot, .E, "", 0)
     set_tile(mut b, 2, 9, .Spawn, .N, "", 1)
     set_tile(mut b, 3, 9, .Spawn, .N, "", 2)
@@ -556,7 +553,6 @@ priv fn build_crossfire_foundry() -> Board {
     )
 
     // Starting bay (west side, facing East).
-    set_tile(mut b, 0, 0, .Antenna, .E, "", 0)
     set_tile(mut b, 0, 9, .Reboot, .N, "", 0)
     set_tile(mut b, 1, 2, .Spawn, .E, "", 1)
     set_tile(mut b, 1, 3, .Spawn, .E, "", 2)
@@ -639,7 +635,6 @@ priv fn build_pitfall_gauntlet() -> Board {
     )
 
     // Starting bay (south row, split around center lane, facing North).
-    set_tile(mut b, 0, 9, .Antenna, .N, "", 0)
     set_tile(mut b, 11, 9, .Reboot, .N, "", 0)
     set_tile(mut b, 2, 9, .Spawn, .N, "", 1)
     set_tile(mut b, 3, 9, .Spawn, .N, "", 2)
