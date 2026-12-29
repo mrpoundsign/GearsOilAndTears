@@ -107,7 +107,7 @@ priv fn room_find_player_idx_by_token(room: GameRoom, token: str) -> Option<u64>
         return .None
     }
     for i in 0..room.players.len() {
-        if !room.players[i].is_bot && token_matches(room.players[i].token, trimmed) {
+        if !room.players[i].is_bot && !room.players[i].left && token_matches(room.players[i].token, trimmed) {
             return .Some(i)
         }
     }
@@ -141,7 +141,8 @@ priv fn bot_name_for_slot(slot: u64) -> str {
     }
 }
 
-priv fn new_human_player(id: u64, name: str, color_id: u64, token: str) -> Player {
+priv fn new_human_player(id: u64, name: str, color_id: u64, token: str, now_sec: i64) -> Player {
+    let init_seen: i64 = if now_sec > 0 { now_sec } else { 0 }
     Player {
         id: id
         name: name.clone()
@@ -155,6 +156,8 @@ priv fn new_human_player(id: u64, name: str, color_id: u64, token: str) -> Playe
         locked_program: []
         locked: false
         faults_count: 0
+        last_seen_sec: init_seen
+        left: false
     }
 }
 
@@ -229,6 +232,7 @@ priv fn shuffle_spawns(mut spawns: Vec<(u64, u64, Dir)>, mut rng: Rng) {
 }
 
 pub const HOST_ABANDON_TIMEOUT_SEC: i64 = 45
+pub const PLAYER_ACTIVE_TIMEOUT_SEC: i64 = 300
 
 priv fn now_unix_sec() -> i64 needs { std.sys.Clock } {
     std.sys.Clock.wall().ns / 1_000_000_000
@@ -240,6 +244,68 @@ priv fn touch_host(mut room: GameRoom, now_sec: i64) {
     }
 }
 
+priv fn touch_player(mut player: Player, now_sec: i64) {
+    if now_sec > 0 {
+        player.last_seen_sec = now_sec
+    }
+}
+
+priv fn touch_host_and_player(mut room: GameRoom, auth_self_id: i64, now_sec: i64) {
+    if room.phase != "abandoned" {
+        touch_host(mut room, now_sec)
+    }
+    if auth_self_id > 0 {
+        match room_find_player_idx(room, auth_self_id.to_u64()) {
+            .Some(idx) => touch_player(mut room.players[idx], now_sec)
+            .None => {}
+        }
+    }
+}
+
+priv fn player_is_stale(p: Player, now_sec: i64) -> bool {
+    !p.is_bot
+        && !p.left
+        && p.last_seen_sec > 0
+        && now_sec >= p.last_seen_sec
+        && (now_sec - p.last_seen_sec) > PLAYER_ACTIVE_TIMEOUT_SEC
+}
+
+priv fn player_is_active(p: Player, now_sec: i64) -> bool {
+    !p.is_bot
+        && !p.left
+        && (p.last_seen_sec == 0 || now_sec < p.last_seen_sec || (now_sec - p.last_seen_sec) <= PLAYER_ACTIVE_TIMEOUT_SEC)
+}
+
+priv fn has_active_human(room: GameRoom, now_sec: i64) -> bool {
+    for i in 0..room.players.len() {
+        if player_is_active(room.players[i], now_sec) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_active_display(room: GameRoom, now_sec: i64) -> bool {
+    room.mode == "stream"
+        && room.display_active
+        && room.phase != "abandoned"
+        && (room.host_last_seen_sec == 0 || now_sec < room.host_last_seen_sec || (now_sec - room.host_last_seen_sec) <= PLAYER_ACTIVE_TIMEOUT_SEC)
+}
+
+priv fn room_is_empty(room: GameRoom, now_sec: i64) -> bool {
+    !has_active_human(room, now_sec) && !has_active_display(room, now_sec)
+}
+
+pub fn RoomStore.room_count(store: RoomStore) -> u64 {
+    store.rooms.len()
+}
+
+pub fn RoomStore.prune_empty_rooms(mut store: RoomStore, now_sec: i64) -> u64 {
+    let before = store.room_count()
+    store.rooms.retain { _k, r => !room_is_empty(r, now_sec) }
+    before - store.room_count()
+}
+
 priv fn check_host_abandonment(mut room: GameRoom, now_sec: i64) {
     if (room.phase == "lobby" || room.phase == "programming")
         && room.host_last_seen_sec > 0
@@ -249,6 +315,86 @@ priv fn check_host_abandonment(mut room: GameRoom, now_sec: i64) {
         room.phase = "abandoned"
         room.abandoned_reason = "The host / Big Screen disconnected."
         room.version += 1
+    }
+}
+
+priv fn check_stale_players(mut room: GameRoom, now_sec: i64) {
+    if room.phase == "lobby" {
+        let remove_indices: Vec<u64> = []
+        let changed = false
+        for i in 0..room.players.len() {
+            if player_is_stale(room.players[i], now_sec) {
+                let is_vip = room.host_id != 0 && room.players[i].id == room.host_id
+                if is_vip {
+                    let pname = room.players[i].name.clone()
+                    room.players[i].left = true
+                    room.phase = "abandoned"
+                    room.abandoned_reason = "${pname} (VIP host) timed out."
+                    changed = true
+                } else {
+                    remove_indices.push(i)
+                    changed = true
+                }
+            }
+        }
+        // Remove stale non-host players from the back to keep earlier indices valid.
+        let rlen = remove_indices.len()
+        if rlen > 0 {
+            loop (ri: u64 = rlen) {
+                if ri == 0 {
+                    break
+                }
+                let _ = room.players.try_remove(remove_indices[ri - 1])
+                continue(ri - 1)
+            }
+        }
+        if changed {
+            room.version += 1
+        }
+        return
+    }
+
+    if room.phase == "programming" {
+        let changed = false
+        for i in 0..room.players.len() {
+            if player_is_stale(room.players[i], now_sec) {
+                room.players[i].left = true
+                changed = true
+                let is_vip = room.host_id != 0 && room.players[i].id == room.host_id
+                if is_vip {
+                    let pname = room.players[i].name.clone()
+                    room.phase = "abandoned"
+                    room.abandoned_reason = "${pname} (VIP host) timed out."
+                } else {
+                    room.players[i].is_bot = true
+                    if !room.players[i].name.ends_with(" (Bot)") {
+                        let renamed = room.players[i].name.clone()
+                        renamed.push(" (Bot)")
+                        room.players[i].name = move renamed
+                    }
+                }
+            }
+        }
+        if changed {
+            if room.phase == "programming" && has_active_human(room, now_sec) && all_humans_locked(room) {
+                for b in 0..room.players.len() {
+                    if room.players[b].is_bot && !room.players[b].locked && !room.players[b].robot.shutdown {
+                        let bid = room.players[b].id
+                        lock_bot_program(mut room, b, bid)
+                    }
+                }
+                execute_round(mut room)
+            }
+            room.version += 1
+        }
+        return
+    }
+
+    // finished / abandoned
+    for i in 0..room.players.len() {
+        if player_is_stale(room.players[i], now_sec) {
+            room.players[i].left = true
+        }
     }
 }
 
@@ -546,7 +692,7 @@ priv fn lock_bot_program(mut room: GameRoom, bot_idx: u64, bot_id: u64) {
 priv fn all_humans_locked(room: GameRoom) -> bool {
     let saw_human = false
     for i in 0..room.players.len() {
-        if !room.players[i].is_bot {
+        if !room.players[i].is_bot && !room.players[i].left {
             saw_human = true
             if !room.players[i].locked {
                 return false
@@ -753,6 +899,7 @@ pub fn create_room_with_board(
     }
     let now_sec = now_unix_sec()
     let init_seen: i64 = if now_sec > 0 { now_sec } else { 0 }
+    let _ = store.prune_empty_rooms(now_sec)
 
     if norm_mode == "stream" {
         let code = generate_join_code(mut store.rng)
@@ -815,7 +962,7 @@ pub fn create_room_with_board(
 
     let token = generate_token(mut store.rng)
     let room_seed = store.rng.next_u64()
-    let host = new_human_player(1, clean_host, 0, token)
+    let host = new_human_player(1, clean_host, 0, token, init_seen)
 
     let room = GameRoom {
         code: code.clone()
@@ -903,9 +1050,7 @@ pub fn set_options_with_delay(
                     room.sabotage_enabled = sabotage_enabled
                 }
                 room.stream_delay_sec = clamp_stream_delay(stream_delay_sec)
-                if room.phase != "abandoned" {
-                    touch_host(mut room, now_sec)
-                }
+                touch_host_and_player(mut room, auth.0, now_sec)
                 room.version += 1
                 .Ok(build_client_view(room, auth.0, auth.1))
             }
@@ -915,11 +1060,16 @@ pub fn set_options_with_delay(
     result
 }
 
-pub fn join_room(mut store: RoomStore, code: str, player_name: str) -> Result<JoinResponseView, RoomError> {
+pub fn join_room(mut store: RoomStore, code: str, player_name: str) -> Result<JoinResponseView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
+    let now_sec = now_unix_sec()
     let .Some(room) = store.rooms.remove(norm.clone()) else {
+        let _ = store.prune_empty_rooms(now_sec)
         return .Err(.NotFound("room not found"))
     }
+    let _ = store.prune_empty_rooms(now_sec)
+    check_host_abandonment(mut room, now_sec)
+    check_stale_players(mut room, now_sec)
     let result: Result<JoinResponseView, RoomError> = if room.phase != "lobby" {
         .Err(.Conflict("game has already started"))
     } else if room.players.len() >= 6 {
@@ -937,7 +1087,7 @@ pub fn join_room(mut store: RoomStore, code: str, player_name: str) -> Result<Jo
             }
             let color = next_free_color(room)
             let token = generate_token(mut store.rng)
-            let player = new_human_player(pid, clean_player, color, token)
+            let player = new_human_player(pid, clean_player, color, token, now_sec)
             room.players.push(move player)
             room.version += 1
             let view = build_client_view(room, pid.to_i64(), false)
@@ -950,7 +1100,9 @@ pub fn join_room(mut store: RoomStore, code: str, player_name: str) -> Result<Jo
             })
         }
     }
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     result
 }
 
@@ -974,7 +1126,7 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
                     let color = next_free_color(room)
                     let bot = new_bot_player(bid, bot_name_for_slot(color), color)
                     room.players.push(move bot)
-                    touch_host(mut room, now_sec)
+                    touch_host_and_player(mut room, auth.0, now_sec)
                     room.version += 1
                     .Ok(build_client_view(room, auth.0, auth.1))
                 }
@@ -989,7 +1141,7 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
                     .None => .Err(.Conflict("no bots to remove"))
                     .Some(ri) => {
                         let _ = room.players.try_remove(ri)
-                        touch_host(mut room, now_sec)
+                        touch_host_and_player(mut room, auth.0, now_sec)
                         room.version += 1
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
@@ -1027,7 +1179,7 @@ pub fn set_board_with_custom(
                 } else {
                     room.board_id = target
                     room.custom_board = custom_board.clone()
-                    touch_host(mut room, now_sec)
+                    touch_host_and_player(mut room, auth.0, now_sec)
                     room.version += 1
                     .Ok(build_client_view(room, auth.0, auth.1))
                 }
@@ -1060,7 +1212,7 @@ pub fn start_game(mut store: RoomStore, code: str, token: str) -> Result<ClientG
                     .None => .Err(.BadRequest("unknown board_id"))
                     .Some(board) => {
                         init_match_state(mut room, board)
-                        touch_host(mut room, now_sec)
+                        touch_host_and_player(mut room, auth.0, now_sec)
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
                 }
@@ -1078,9 +1230,11 @@ pub fn submit_program(mut store: RoomStore, code: str, token: str, card_ids: Vec
     }
     let now_sec = now_unix_sec()
     check_host_abandonment(mut room, now_sec)
+    check_stale_players(mut room, now_sec)
     let result: Result<ClientGameView, RoomError> = match room_find_player_idx_by_token(room, token) {
         .None => .Err(.Forbidden("invalid player token"))
         .Some(idx) => {
+            touch_player(mut room.players[idx], now_sec)
             let pid: u64 = match room.players.get_view(idx) {
                 .Some(p) => p.id
                 .None => 0
@@ -1103,7 +1257,7 @@ pub fn submit_program(mut store: RoomStore, code: str, token: str, card_ids: Vec
                     .Ok(()) => {
                         if all_humans_locked(room) {
                             for b in 0..room.players.len() {
-                                if room.players[b].is_bot {
+                                if room.players[b].is_bot && !room.players[b].locked && !room.players[b].robot.shutdown {
                                     let bid = room.players[b].id
                                     lock_bot_program(mut room, b, bid)
                                 }
@@ -1117,7 +1271,9 @@ pub fn submit_program(mut store: RoomStore, code: str, token: str, card_ids: Vec
             }
         }
     }
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     result
 }
 
@@ -1128,9 +1284,11 @@ pub fn spend_energy(mut store: RoomStore, code: str, token: str, action: str, ca
     }
     let now_sec = now_unix_sec()
     check_host_abandonment(mut room, now_sec)
+    check_stale_players(mut room, now_sec)
     let result: Result<ClientGameView, RoomError> = match room_find_player_idx_by_token(room, token) {
         .None => .Err(.Forbidden("invalid player token"))
         .Some(idx) => {
+            touch_player(mut room.players[idx], now_sec)
             let pid: u64 = match room.players.get_view(idx) {
                 .Some(p) => p.id
                 .None => 0
@@ -1154,7 +1312,9 @@ pub fn spend_energy(mut store: RoomStore, code: str, token: str, action: str, ca
             }
         }
     }
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     result
 }
 
@@ -1165,9 +1325,11 @@ pub fn power_down_robot(mut store: RoomStore, code: str, token: str) -> Result<C
     }
     let now_sec = now_unix_sec()
     check_host_abandonment(mut room, now_sec)
+    check_stale_players(mut room, now_sec)
     let result: Result<ClientGameView, RoomError> = match room_find_player_idx_by_token(room, token) {
         .None => .Err(.Forbidden("invalid player token"))
         .Some(idx) => {
+            touch_player(mut room.players[idx], now_sec)
             let pid = room.players[idx].id
             let pname = room.players[idx].name.clone()
             let already_locked = room.players[idx].locked
@@ -1183,7 +1345,7 @@ pub fn power_down_robot(mut store: RoomStore, code: str, token: str) -> Result<C
                 room.last_notice = "${pname} powered down (Shutdown) — cleared ${cleared} Fault card(s)!"
                 if all_humans_locked(room) {
                     for b in 0..room.players.len() {
-                        if room.players[b].is_bot && !room.players[b].robot.shutdown {
+                        if room.players[b].is_bot && !room.players[b].locked && !room.players[b].robot.shutdown {
                             let bid = room.players[b].id
                             lock_bot_program(mut room, b, bid)
                         }
@@ -1195,7 +1357,9 @@ pub fn power_down_robot(mut store: RoomStore, code: str, token: str) -> Result<C
             }
         }
     }
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     result
 }
 
@@ -1217,7 +1381,7 @@ pub fn rematch(mut store: RoomStore, code: str, token: str) -> Result<ClientGame
                     .None => .Err(.BadRequest("unknown board_id"))
                     .Some(board) => {
                         init_match_state(mut room, board)
-                        touch_host(mut room, now_sec)
+                        touch_host_and_player(mut room, auth.0, now_sec)
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
                 }
@@ -1228,12 +1392,16 @@ pub fn rematch(mut store: RoomStore, code: str, token: str) -> Result<ClientGame
     result
 }
 
-pub fn leave_room(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> {
+pub fn leave_room(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
+    let now_sec = now_unix_sec()
     let .Some(room) = store.rooms.remove(norm.clone()) else {
+        let _ = store.prune_empty_rooms(now_sec)
         return .Err(.NotFound("room not found"))
     }
+    let _ = store.prune_empty_rooms(now_sec)
     let result: Result<ClientGameView, RoomError> = if is_display_host_token(room, token) {
+        room.display_active = false
         if room.phase != "abandoned" {
             room.phase = "abandoned"
             room.abandoned_reason = "The Big Screen host ended the match."
@@ -1247,6 +1415,7 @@ pub fn leave_room(mut store: RoomStore, code: str, token: str) -> Result<ClientG
                 let pid = room.players[idx].id
                 let pname = room.players[idx].name.clone()
                 if room.host_id != 0 && pid == room.host_id {
+                    room.players[idx].left = true
                     if room.phase != "abandoned" {
                         room.phase = "abandoned"
                         room.abandoned_reason = "${pname} (VIP host) left the arena."
@@ -1258,15 +1427,16 @@ pub fn leave_room(mut store: RoomStore, code: str, token: str) -> Result<ClientG
                     room.version += 1
                     .Ok(build_client_view(room, -1, false))
                 } else if room.phase == "programming" {
+                    room.players[idx].left = true
                     room.players[idx].is_bot = true
                     if !room.players[idx].name.ends_with(" (Bot)") {
                         let renamed = room.players[idx].name.clone()
                         renamed.push(" (Bot)")
                         room.players[idx].name = move renamed
                     }
-                    if all_humans_locked(room) {
+                    if has_active_human(room, now_sec) && all_humans_locked(room) {
                         for b in 0..room.players.len() {
-                            if room.players[b].is_bot && !room.players[b].locked {
+                            if room.players[b].is_bot && !room.players[b].locked && !room.players[b].robot.shutdown {
                                 let bid = room.players[b].id
                                 lock_bot_program(mut room, b, bid)
                             }
@@ -1276,21 +1446,26 @@ pub fn leave_room(mut store: RoomStore, code: str, token: str) -> Result<ClientG
                     room.version += 1
                     .Ok(build_client_view(room, pid.to_i64(), false))
                 } else {
+                    room.players[idx].left = true
                     .Ok(build_client_view(room, pid.to_i64(), false))
                 }
             }
         }
     }
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     result
 }
 
 pub fn get_spectator_view(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
+    let now_sec = now_unix_sec()
     let .Some(room) = store.rooms.remove(norm.clone()) else {
+        let _ = store.prune_empty_rooms(now_sec)
         return .Err(.NotFound("room not found"))
     }
-    let now_sec = now_unix_sec()
+    let _ = store.prune_empty_rooms(now_sec)
     let is_disp = is_display_host_token(room, token)
     if is_disp {
         if room.phase != "abandoned" {
@@ -1299,29 +1474,37 @@ pub fn get_spectator_view(mut store: RoomStore, code: str, token: str) -> Result
     } else {
         check_host_abandonment(mut room, now_sec)
     }
+    check_stale_players(mut room, now_sec)
     let view = build_client_view(room, -1, is_disp)
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     .Ok(move view)
 }
 
 pub fn get_client_view(mut store: RoomStore, code: str, player_id: u64, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
+    let now_sec = now_unix_sec()
     let .Some(room) = store.rooms.remove(norm.clone()) else {
+        let _ = store.prune_empty_rooms(now_sec)
         return .Err(.NotFound("room not found"))
     }
-    let now_sec = now_unix_sec()
+    let _ = store.prune_empty_rooms(now_sec)
     let result: Result<ClientGameView, RoomError> = if is_display_host_token(room, token) {
         if room.phase != "abandoned" {
             touch_host(mut room, now_sec)
         }
+        check_stale_players(mut room, now_sec)
         .Ok(build_client_view(room, -1, true))
     } else {
+        check_stale_players(mut room, now_sec)
         match room_find_player_idx(room, player_id) {
             .None => .Err(.Forbidden("invalid player credentials"))
             .Some(idx) => {
                 let is_bot = room.players[idx].is_bot
+                let is_left = room.players[idx].left
                 let tok_ok = token_matches(room.players[idx].token, token.trim())
-                if is_bot || !tok_ok {
+                if is_bot || is_left || !tok_ok {
                     .Err(.Forbidden("invalid player credentials"))
                 } else {
                     let is_host = room.host_id != 0 && room.players[idx].id == room.host_id
@@ -1332,11 +1515,14 @@ pub fn get_client_view(mut store: RoomStore, code: str, player_id: u64, token: s
                     } else {
                         check_host_abandonment(mut room, now_sec)
                     }
+                    touch_player(mut room.players[idx], now_sec)
                     .Ok(build_client_view(room, player_id.to_i64(), false))
                 }
             }
         }
     }
-    store.rooms.insert(norm, move room)
+    if !room_is_empty(room, now_sec) {
+        store.rooms.insert(norm, move room)
+    }
     result
 }

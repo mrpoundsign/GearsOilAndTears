@@ -1408,3 +1408,177 @@ test "power_down_robot clears all faults and jammed short circuits, skips round,
         assert(after.last_round_events[0].robots[0].shutdown)
     }
 }
+
+test "IpRateLimiter allows 10 saves per 600s window, isolates IPs, and resets after expiry" {
+    let lim = IpRateLimiter.new(MAP_SAVE_RATE_LIMIT, MAP_SAVE_WINDOW_SEC, test_sip_key())
+    let t0: i64 = 1000
+
+    for i in 0..10 {
+        let res = IpRateLimiter.check_and_record(mut lim, "203.0.113.10", t0 + i.to_i64())
+        assert(res.is_ok())
+    }
+
+    // 11th request within the 600s window is rejected with Retry-After > 0.
+    let blocked = IpRateLimiter.check_and_record(mut lim, "203.0.113.10", t0 + 10)
+    match blocked {
+        .Err(retry_after) => assert(retry_after > 0 && retry_after <= 600)
+        .Ok(_) => assert(false)
+    }
+
+    // Different IP gets its own independent bucket.
+    assert(IpRateLimiter.check_and_record(mut lim, "203.0.113.20", t0 + 10).is_ok())
+
+    // Advancing past the 600s window resets the bucket and allows saving again.
+    assert(IpRateLimiter.check_and_record(mut lim, "203.0.113.10", t0 + MAP_SAVE_WINDOW_SEC).is_ok())
+}
+
+test "POST /api/custom-maps returns 429 with Retry-After after 10 saves per IP" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(9191), http.Call.Loopback } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 100_000_000_000 })
+
+        for i in 0..10 {
+            let payload = sample_custom_payload("Rate Map ${i}", "Tester", "Rate limit test.")
+            let r = http.Call.execute(
+                http.ClientRequest.post("http://local.test/api/custom-maps")
+                    .with_header("CF-Connecting-IP", "198.51.100.7")?
+                    .with_json(CreateCustomMapReq { map: .Some(payload) })
+            )?
+            assert(r.status == 201)
+        }
+
+        // 11th save from the same CF-Connecting-IP returns 429 with Retry-After.
+        let p_blocked = sample_custom_payload("Rate Map 11", "Tester", "Should be limited.")
+        let r_429 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/custom-maps")
+                .with_header("CF-Connecting-IP", "198.51.100.7")?
+                .with_json(CreateCustomMapReq { map: .Some(p_blocked) })
+        )?
+        assert(r_429.status == 429)
+        let .Some(retry_hdr) = r_429.header("retry-after") else {
+            assert(false)
+            return
+        }
+        let retry_val = parse_u64_safe(retry_hdr)
+        assert(retry_val is .Some(v) && v > 0)
+
+        // Different CF-Connecting-IP still succeeds with 201.
+        let p_other = sample_custom_payload("Other IP Map", "Tester", "Separate bucket.")
+        let r_other = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/custom-maps")
+                .with_header("CF-Connecting-IP", "198.51.100.8")?
+                .with_json(CreateCustomMapReq { map: .Some(p_other) })
+        )?
+        assert(r_other.status == 201)
+    }
+}
+
+test "player 5-minute timeout removes lobby guests, converts mid-match idle player to bot, and prunes empty rooms" {
+    // 1. Non-host idle > 300s in lobby is removed cleanly.
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        let store = RoomStore.new(8181, test_sip_key())
+        let .Ok(host) = create_room(mut store, "Host", "assembly_line") else {
+            assert(false)
+            return
+        }
+        assert(join_room(mut store, host.code, "IdleGuest").is_ok())
+        assert(RoomStore.room_count(store) == 1)
+
+        // Advance 280s while Host keeps its 45s heartbeat alive; guest stays silent.
+        for _tick in 0..14 {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 20_000_000_000 })
+            let .Ok(mid_view) = get_client_view(mut store, host.code, host.player_id, host.token) else {
+                assert(false)
+                return
+            }
+            assert(mid_view.players.len() == 2)
+        }
+
+        // +30s later: guest idle 310s (> 300s), host idle 30s -> guest removed.
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 30_000_000_000 })
+        let .Ok(after_lobby) = get_client_view(mut store, host.code, host.player_id, host.token) else {
+            assert(false)
+            return
+        }
+        assert(after_lobby.phase == "lobby")
+        assert(after_lobby.players.len() == 1)
+        assert(after_lobby.players[0].name == "Host")
+    }
+
+    // 2. Non-host idle > 300s in programming is converted to (Bot) and advances round when host locked.
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        let store = RoomStore.new(8282, test_sip_key())
+        let .Ok(host) = create_room(mut store, "Host", "assembly_line") else {
+            assert(false)
+            return
+        }
+        let .Ok(guest) = join_room(mut store, host.code, "Sleepy") else {
+            assert(false)
+            return
+        }
+        let .Ok(started) = start_game(mut store, host.code, host.token) else {
+            assert(false)
+            return
+        }
+
+        // Host keeps its 45s heartbeat alive and locks program at +150s; Sleepy stays silent.
+        for _tick in 0..5 {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 30_000_000_000 })
+            assert(get_client_view(mut store, host.code, host.player_id, host.token).is_ok())
+        }
+        let cards = first_five_ids(started.hand)
+        assert(submit_program(mut store, host.code, host.token, cards).is_ok())
+
+        // Advance another 160s while Host polls every 20s (Sleepy idle 310s > 300s) -> bot & round executes!
+        for _tick in 0..7 {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 20_000_000_000 })
+            assert(get_client_view(mut store, host.code, host.player_id, host.token).is_ok())
+        }
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 20_000_000_000 })
+        let .Ok(after_prog) = get_client_view(mut store, host.code, host.player_id, host.token) else {
+            assert(false)
+            return
+        }
+        assert(after_prog.players[1].is_bot)
+        assert(after_prog.players[1].name.contains("(Bot)"))
+        assert(after_prog.last_round_num == 1)
+        assert(after_prog.last_round_events.len() > 0)
+
+        // Timed-out player cannot revive themselves via polling.
+        assert(get_client_view(mut store, host.code, guest.player_id, guest.token).is_err())
+    }
+
+    // 3. Empty room clears immediately on last leave AND after 5m inactivity with no active display/players.
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        let store = RoomStore.new(8383, test_sip_key())
+        let .Ok(solo) = create_room(mut store, "Solo", "assembly_line") else {
+            assert(false)
+            return
+        }
+        assert(RoomStore.room_count(store) == 1)
+        let .Ok(left_view) = leave_room(mut store, solo.code, solo.token) else {
+            assert(false)
+            return
+        }
+        assert(left_view.phase == "abandoned")
+        assert(RoomStore.room_count(store) == 0)
+
+        // Stream room with no players & inactive display host is pruned after > 300s.
+        let .Ok(_disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+            assert(false)
+            return
+        }
+        assert(RoomStore.room_count(store) == 1)
+        let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+        assert(RoomStore.prune_empty_rooms(mut store, now_sec + PLAYER_ACTIVE_TIMEOUT_SEC) == 0)
+        assert(RoomStore.room_count(store) == 1)
+        assert(RoomStore.prune_empty_rooms(mut store, now_sec + PLAYER_ACTIVE_TIMEOUT_SEC + 1) == 1)
+        assert(RoomStore.room_count(store) == 0)
+    }
+}

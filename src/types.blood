@@ -121,6 +121,8 @@ pub struct Player {
     pub faults_count: u64 = 0
     pub last_locked_program: Vec<Card> = []
     pub jammed_registers: Vec<JammedRegister> = []
+    pub last_seen_sec: i64 = 0
+    pub left: bool = false
 }
 
 // Snapshot of a single robot captured inside a StepEvent.
@@ -187,6 +189,7 @@ pub struct GameRoom {
     pub host_last_seen_sec: i64 = 0
     pub abandoned_reason: str = ""
     pub turn_order_ids: Vec<u64> = []
+    pub display_active: bool = true
 }
 
 // ============================================================

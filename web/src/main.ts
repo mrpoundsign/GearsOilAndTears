@@ -3163,7 +3163,7 @@ function bindEvents(): void {
         openTutorialDialog(0);
         break;
       case "leave-home":
-        leaveRoom(false);
+        leaveRoom(true);
         break;
       case "reveal-controller-results":
         state.controllerResultsRevealed = true;

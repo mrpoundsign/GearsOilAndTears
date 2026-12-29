@@ -203,9 +203,35 @@ priv fn resolve_custom_board(
     })
 }
 
+priv fn client_ip_from_req(req: http.Request) -> str {
+    if req.header("cf-connecting-ip") is .Some(cf) {
+        let trimmed = cf.trim()
+        if trimmed.len() > 0 {
+            return trimmed
+        }
+    }
+    if req.header("x-real-ip") is .Some(real) {
+        let trimmed = real.trim()
+        if trimmed.len() > 0 {
+            return trimmed
+        }
+    }
+    if req.header("x-forwarded-for") is .Some(xff) {
+        let parts = xff.split(",")
+        if parts.len() > 0 {
+            let first = parts[0].trim()
+            if first.len() > 0 {
+                return first
+            }
+        }
+    }
+    "unknown"
+}
+
 priv fn handle_request(
     store: view std.sync.Shared<std.sync.Mutex<RoomStore>>,
     maps: view std.sync.Shared<std.sync.Mutex<CustomMapStore>>,
+    limiter: view std.sync.Shared<std.sync.Mutex<IpRateLimiter>>,
     mut req: http.Request,
 ) -> http.Response needs { std.sys.Fs, std.sys.Clock } {
     if http.unmatched_response(req) is .Some(ans) {
@@ -513,10 +539,18 @@ priv fn handle_request(
         }
 
         ROUTE_API_CUSTOM_MAPS_CREATE => {
+            let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+            let client_ip = client_ip_from_req(req)
+            let rate_res: Result<(), u64> = std.sync.Shared.with_mutex(limiter, { mut lim =>
+                IpRateLimiter.check_and_record(mut lim, client_ip, now_sec)
+            })
+            if rate_res is .Err(retry_after) {
+                return json_error(429, "Rate limit exceeded: please wait before saving another map.")
+                    .with_header("Retry-After", "${retry_after}")
+            }
             match decode_req_json<CreateCustomMapReq>(req) {
                 .Err(resp) => resp
                 .Ok(dto) => {
-                    let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
                     let res = std.sync.Shared.with_mutex(maps, { mut ms =>
                         CustomMapStore.create_or_import(mut ms, dto, now_sec)
                     })
@@ -619,6 +653,20 @@ priv fn make_test_shared_maps(seed: u64) -> std.sync.Shared<std.sync.Mutex<Custo
     std.sync.Shared.new_mutex<CustomMapStore>(CustomMapStore.new_memory(seed, key))
 }
 
+priv fn make_live_shared_limiter() -> std.sync.Shared<std.sync.Mutex<IpRateLimiter>> needs { std.sys.Random } {
+    let key: std.crypto.SipKey = try {
+        std.crypto.SipKey.random()?
+    } catch {
+        std.os.Errno { .. } => std.crypto.SipKey.from_bytes([41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56])
+    }
+    std.sync.Shared.new_mutex<IpRateLimiter>(IpRateLimiter.new(MAP_SAVE_RATE_LIMIT, MAP_SAVE_WINDOW_SEC, key))
+}
+
+priv fn make_test_shared_limiter() -> std.sync.Shared<std.sync.Mutex<IpRateLimiter>> {
+    let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66])
+    std.sync.Shared.new_mutex<IpRateLimiter>(IpRateLimiter.new(MAP_SAVE_RATE_LIMIT, MAP_SAVE_WINDOW_SEC, key))
+}
+
 priv fn release_shared_store(move s: std.sync.Shared<std.sync.Mutex<RoomStore>>) {
     std.sync.Shared.release_mutex<RoomStore>(move s)
 }
@@ -627,19 +675,25 @@ priv fn release_shared_maps(move s: std.sync.Shared<std.sync.Mutex<CustomMapStor
     std.sync.Shared.release_mutex<CustomMapStore>(move s)
 }
 
+priv fn release_shared_limiter(move s: std.sync.Shared<std.sync.Mutex<IpRateLimiter>>) {
+    std.sync.Shared.release_mutex<IpRateLimiter>(move s)
+}
+
 // Production HTTP application layer backed by OS randomness and disk-persisted custom maps.
 pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_live_shared_store()
     let maps: std.sync.Shared<std.sync.Mutex<CustomMapStore>> = make_live_shared_maps()
+    let limiter: std.sync.Shared<std.sync.Mutex<IpRateLimiter>> = make_live_shared_limiter()
     defer release_shared_store(move store)
     defer release_shared_maps(move maps)
+    defer release_shared_limiter(move limiter)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        handle_request(store, maps, mut req)
+        handle_request(store, maps, limiter, mut req)
     }
 }
 
@@ -647,15 +701,17 @@ pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Rando
 pub layer ArenaApp.Test(seed: u64): http.App needs { std.sys.Fs, std.sys.Clock } {
     let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_test_shared_store(seed)
     let maps: std.sync.Shared<std.sync.Mutex<CustomMapStore>> = make_test_shared_maps(seed)
+    let limiter: std.sync.Shared<std.sync.Mutex<IpRateLimiter>> = make_test_shared_limiter()
     defer release_shared_store(move store)
     defer release_shared_maps(move maps)
+    defer release_shared_limiter(move limiter)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        handle_request(store, maps, mut req)
+        handle_request(store, maps, limiter, mut req)
     }
 }
 

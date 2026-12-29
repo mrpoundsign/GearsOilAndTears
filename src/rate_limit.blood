@@ -1,0 +1,92 @@
+namespace goat
+
+// Max POST /api/custom-maps requests allowed per IP within MAP_SAVE_WINDOW_SEC.
+pub const MAP_SAVE_RATE_LIMIT: u64 = 10
+
+// Fixed window duration (10 minutes) for per-IP map saving rate limits.
+pub const MAP_SAVE_WINDOW_SEC: i64 = 600
+
+// Maximum distinct IP keys tracked simultaneously to bound memory usage.
+pub const RATE_LIMIT_MAX_KEYS: u64 = 1024
+
+@derive(Copy)
+pub struct RateLimitBucket {
+    pub count: u64
+    pub window_start_sec: i64
+}
+
+pub struct IpRateLimiter {
+    pub buckets: std.SecureMap<str, RateLimitBucket>
+    pub max_requests: u64
+    pub window_sec: i64
+}
+
+priv fn normalize_client_ip(client_ip: str) -> str {
+    let trimmed = client_ip.trim()
+    if trimmed.len() == 0 {
+        return "unknown"
+    }
+    if trimmed.len() <= 64 {
+        return trimmed
+    }
+    let end = trimmed.floor_char_boundary(64)
+    trimmed[0..end].clone()
+}
+
+priv fn bucket_expired(bucket: RateLimitBucket, now_sec: i64, window_sec: i64) -> bool {
+    now_sec < bucket.window_start_sec || (now_sec - bucket.window_start_sec) >= window_sec
+}
+
+pub fn IpRateLimiter.new(max_requests: u64, window_sec: i64, key: std.crypto.SipKey) -> IpRateLimiter {
+    IpRateLimiter {
+        buckets: std.SecureMap.with_key<str, RateLimitBucket>(key)
+        max_requests: max_requests
+        window_sec: window_sec
+    }
+}
+
+pub fn IpRateLimiter.check_and_record(
+    mut lim: IpRateLimiter,
+    client_ip: str,
+    now_sec: i64,
+) -> Result<(), u64> {
+    let ip = normalize_client_ip(client_ip)
+    let win = if lim.window_sec > 0 { lim.window_sec } else { 1 }
+    let max_req = lim.max_requests
+
+    if lim.buckets.len() >= 128 {
+        lim.buckets.retain { _k, b => !bucket_expired(b, now_sec, win) }
+    }
+
+    if lim.buckets.index_of_str_opt(ip) is .Some(idx) {
+        let allowed = true
+        let retry_after: u64 = 1
+        lim.buckets.with_value_mut(idx, { mut b =>
+            if bucket_expired(b, now_sec, win) {
+                b.count = 1
+                b.window_start_sec = now_sec
+            } else if b.count >= max_req {
+                allowed = false
+                let elapsed = now_sec - b.window_start_sec
+                let remaining = win - elapsed
+                retry_after = if remaining > 0 { remaining.to_u64() } else { 1 }
+            } else {
+                b.count += 1
+            }
+        })
+        if allowed {
+            return .Ok(())
+        }
+        return .Err(retry_after)
+    }
+
+    if lim.buckets.len() >= RATE_LIMIT_MAX_KEYS {
+        lim.buckets.retain { _k, b => !bucket_expired(b, now_sec, win) }
+        if lim.buckets.len() >= RATE_LIMIT_MAX_KEYS {
+            return .Err(win.to_u64())
+        }
+    }
+
+    lim.buckets.insert(move ip, RateLimitBucket { count: 1, window_start_sec: now_sec })
+    .Ok(())
+}
