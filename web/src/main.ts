@@ -1,6 +1,17 @@
 import { ApiError, defaultApi } from "./api";
 import { BoardAnimator } from "./board-animator";
 import {
+  applyEditorTool,
+  createStarterCustomMap,
+  decodeCustomMapString,
+  encodeCustomMapString,
+  renderMapsWorkshopHtml,
+  resizeCustomMap,
+  type EditorTool,
+  type MapsSortMode,
+  type MapsTab,
+} from "./map-editor";
+import {
   getSubStepLabel,
   renderRoundOrderLegendHtml,
   renderRulesDialogBodyHtml,
@@ -15,8 +26,10 @@ import {
   formatTurnOrderText,
   getMandatoryFaultStatus,
   getPlaybackStepDelayMs,
+  getVisibleNarrationEvents,
   nextPlaybackSpeed,
   reconcileRegisterSlots,
+  shouldRevealWinner,
   sortPlayersByTurnOrder,
   toggleHandCardInSlots,
   type PlaybackSpeed,
@@ -26,11 +39,15 @@ import { renderBoardPreviewSvg, renderBoardSvg, renderPlayerBadgeSvg } from "./s
 import { renderCardSvg } from "./svg-cards";
 import { renderQrSvg } from "./svg-qr";
 import { renderCreditsDialogHtml, soundCueForEvent, soundEngine } from "./sound";
+import { renderTutorialDialogHtml, TUTORIAL_SLIDE_COUNT } from "./tutorial";
 import {
   escapeHtml,
   type BoardSummaryView,
   type CardView,
   type ClientGameView,
+  type CustomMapPayload,
+  type CustomMapSummaryView,
+  type Dir,
   type GameMode,
   type JammedRegisterView,
   type PlayerPublicView,
@@ -41,6 +58,7 @@ import {
 } from "./types";
 
 const SESSION_KEY = "codecardarena.session.v1";
+const VOTER_ID_KEY = "goat.voter_id.v1";
 const POLL_INTERVAL_MS = 700;
 
 interface AppState {
@@ -70,8 +88,41 @@ interface AppState {
   playbackSpeed: PlaybackSpeed;
   playbackCountdownSec: number;
   controllerDelaySec: number;
+  controllerResultsRevealed: boolean;
   lastPlayedRoundNum: number;
   controlsDrawerOpen: boolean;
+  // Tutorial & Custom Maps Workshop state
+  tutorialStep: number;
+  voterId: string;
+  customMaps: CustomMapSummaryView[];
+  mapsLoading: boolean;
+  mapsError: string | null;
+  mapsNotice: string | null;
+  mapsTab: MapsTab;
+  mapsSearch: string;
+  mapsSort: MapsSortMode;
+  editorMap: CustomMapPayload;
+  editorTool: EditorTool;
+  editorDir: Dir;
+  editorParam: number;
+  editorPushRegs: number[];
+  editorString: string;
+  editorBusy: boolean;
+}
+
+function getOrCreateVoterId(): string {
+  try {
+    const existing = window.localStorage.getItem(VOTER_ID_KEY);
+    if (existing && existing.trim().length > 0) return existing.trim();
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(VOTER_ID_KEY, generated);
+    return generated;
+  } catch {
+    return `v_${Date.now().toString(36)}`;
+  }
 }
 
 const state: AppState = {
@@ -100,14 +151,32 @@ const state: AppState = {
   playbackSpeed: 1,
   playbackCountdownSec: 0,
   controllerDelaySec: 0,
+  controllerResultsRevealed: false,
   lastPlayedRoundNum: 0,
   controlsDrawerOpen: false,
+  tutorialStep: 0,
+  voterId: getOrCreateVoterId(),
+  customMaps: [],
+  mapsLoading: false,
+  mapsError: null,
+  mapsNotice: null,
+  mapsTab: "browse",
+  mapsSearch: "",
+  mapsSort: "votes",
+  editorMap: createStarterCustomMap(10, 10),
+  editorTool: "conveyor",
+  editorDir: "E",
+  editorParam: 1,
+  editorPushRegs: [1, 3, 5],
+  editorString: "",
+  editorBusy: false,
 };
 
 let pollTimer: number | null = null;
 let playbackTimer: number | null = null;
 let countdownTimer: number | null = null;
 let toastTimer: number | null = null;
+let mapsSearchTimer: number | null = null;
 
 const boardAnimator = new BoardAnimator();
 let mountedViewKey = "";
@@ -377,6 +446,9 @@ function applyGameState(next: ClientGameView, isInitial = false): void {
   }
 
   // Auto-play round activation on full board / big screen views when a new round resolves
+  if (prevPhase !== next.phase && next.phase !== "finished") {
+    state.controllerResultsRevealed = false;
+  }
   const controllerMode = isControllerLayout(next, state.session);
   const configuredDelay = clampStreamDelaySec(next.stream_delay_sec ?? 0);
   if (!controllerMode) {
@@ -443,7 +515,30 @@ function navigateLanding(page: LandingPage, push = true): void {
       window.history.pushState({ landingPage: page }, "", targetPath);
     }
   }
+  if (page === "maps" && state.customMaps.length === 0 && !state.mapsLoading) {
+    void fetchCustomMaps();
+  } else if (page === "start" && state.customMaps.length === 0 && !state.mapsLoading) {
+    void fetchCustomMaps();
+  }
   render();
+}
+
+async function fetchCustomMaps(): Promise<void> {
+  state.mapsLoading = true;
+  state.mapsError = null;
+  if (!state.game && state.landingPage === "maps") render();
+  try {
+    const res = await defaultApi.listCustomMaps(state.mapsSearch, state.mapsSort, state.voterId);
+    state.customMaps = res.maps;
+    state.mapsError = null;
+  } catch (err) {
+    state.mapsError = formatError(err);
+  } finally {
+    state.mapsLoading = false;
+  }
+  if (!state.game && (state.landingPage === "maps" || state.landingPage === "start")) {
+    render();
+  }
 }
 
 function dirArrow(dir: string): string {
@@ -501,7 +596,7 @@ async function pollStateOnce(): Promise<void> {
   } catch (err) {
     if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
       showToast(`Disconnected from arena: ${err.message}`, "error");
-      leaveRoom();
+      leaveRoom(false);
     }
   }
 }
@@ -522,7 +617,13 @@ function resetMountedArena(): void {
   lastSoundEventKey = "";
 }
 
-function leaveRoom(): void {
+function leaveRoom(notifyServer = true): void {
+  const prevSession = state.session;
+  if (notifyServer && prevSession && prevSession.role !== "spectator" && prevSession.token) {
+    void defaultApi.leaveGame(prevSession.code, prevSession.token).catch(() => {
+      // Ignore network errors while exiting arena
+    });
+  }
   stopPolling();
   stopPlaybackTimer();
   stopCountdownTimer();
@@ -536,6 +637,7 @@ function leaveRoom(): void {
   state.playbackPlaying = false;
   state.playbackCountdownSec = 0;
   state.controllerDelaySec = 0;
+  state.controllerResultsRevealed = false;
   state.playbackIndex = 0;
   state.lastPlayedRoundNum = 0;
   state.controlsDrawerOpen = false;
@@ -729,9 +831,18 @@ function renderHeaderAndRail(): void {
   headerRound.textContent =
     state.game.phase === "lobby"
       ? `Lobby (${state.game.players.length}/6)`
-      : state.game.phase === "finished"
-        ? `Finished · Round ${state.game.last_round_num || state.game.round}`
-        : `Round ${state.game.round}`;
+      : state.game.phase === "abandoned"
+        ? "Match Ended"
+        : state.game.phase === "finished"
+          ? shouldRevealWinner(
+              state.game,
+              state.playbackActive,
+              state.playbackIndex,
+              state.playbackCountdownSec,
+            )
+            ? `Finished · Round ${state.game.last_round_num || state.game.round}`
+            : `Final Round · ${state.game.last_round_num || state.game.round}`
+          : `Round ${state.game.round}`;
 
   let sabPill = document.getElementById("header-sabotage");
   if (!sabPill) {
@@ -770,8 +881,8 @@ function renderBoardPicker(
   selectedId: string,
   action: "select-board" | "select-stream-board",
 ): string {
-  if (state.boards.length > 0) {
-    return state.boards
+  if (state.boards.length > 0 || state.customMaps.length > 0) {
+    const builtInHtml = state.boards
       .map((b) => {
         const selected = b.id === selectedId;
         return `<button type="button" class="board-option ${selected ? "selected" : ""}" data-action="${action}" data-board-id="${escapeHtml(b.id)}">
@@ -786,6 +897,26 @@ function renderBoardPicker(
         </button>`;
       })
       .join("");
+    const customHtml =
+      action === "select-board"
+        ? state.customMaps
+            .map((m) => {
+              const selected = m.id === selectedId;
+              return `<button type="button" class="board-option ${selected ? "selected" : ""}" data-action="${action}" data-board-id="${escapeHtml(m.id)}">
+                <div class="preview-svg-box">${renderBoardSvg({ board: m.board, players: [], showCoords: false })}</div>
+                <div class="board-option-title">${escapeHtml(m.name)}</div>
+                <div class="board-option-meta">
+                  <span class="difficulty-badge">Custom</span>
+                  <span>${m.width}×${m.height}</span>
+                  <span>${m.checkpoint_count} CP</span>
+                  <span>▲ ${m.votes}</span>
+                </div>
+                <p class="board-option-desc">by ${escapeHtml(m.author)}${m.description ? ` — ${escapeHtml(m.description)}` : ""}</p>
+              </button>`;
+            })
+            .join("")
+        : "";
+    return builtInHtml + customHtml;
   }
   if (state.boardsError) {
     return `<div class="empty-state">Unable to load arenas (${escapeHtml(state.boardsError)}). <button type="button" class="btn btn-sm" data-action="retry-boards">Retry</button></div>`;
@@ -833,7 +964,17 @@ function renderHomeGateHtml(): string {
         </button>
       </div>
 
+      <section class="home-maps-banner" aria-label="Custom Maps Workshop">
+        <div>
+          <h3>Custom Maps &amp; Editor</h3>
+          <p>Browse community arenas, vote on favorites, import <code>GOATMAP1:</code> strings, or paint your own map.</p>
+        </div>
+        <button type="button" class="btn btn-emerald" data-action="nav-maps">Open Maps Workshop →</button>
+      </section>
+
       <footer class="home-footer-links">
+        <button type="button" class="link-btn" data-action="open-tutorial">Interactive Tutorial</button>
+        <span aria-hidden="true" style="color:var(--border-strong);">·</span>
         <button type="button" class="link-btn" data-action="nav-stream">Watch a Stream Board</button>
         <span aria-hidden="true" style="color:var(--border-strong);">·</span>
         <button type="button" class="link-btn" data-action="open-rules">Round Order &amp; Rules</button>
@@ -882,6 +1023,14 @@ function renderStartPageHtml(): string {
           <div class="field">
             <label>Select Factory Arena</label>
             <div class="board-picker-grid">${renderBoardPicker(state.selectedBoardId, "select-board")}</div>
+          </div>
+          <div class="field">
+            <label for="start-map-import">Or Import Custom Map String (optional)</label>
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+              <input id="start-map-import" type="text" placeholder="GOATMAP1:…" style="flex:1 1 220px;font-family:var(--font-mono);font-size:0.78rem;" />
+              <button type="button" class="btn btn-sm" data-action="start-import-map">Import &amp; Select</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-action="nav-maps">Open Editor</button>
+            </div>
           </div>
           <label class="sabotage-toggle-card">
             <input type="checkbox" id="start-sabotage-toggle" data-action="toggle-start-sabotage" ${state.startSabotage ? "checked" : ""} />
@@ -984,6 +1133,23 @@ function renderLandingHtml(): string {
       return renderJoinPageHtml();
     case "stream":
       return renderStreamPageHtml();
+    case "maps":
+      return renderMapsWorkshopHtml({
+        activeTab: state.mapsTab,
+        maps: state.customMaps,
+        searchQuery: state.mapsSearch,
+        sort: state.mapsSort,
+        loading: state.mapsLoading,
+        error: state.mapsError ?? undefined,
+        notice: state.mapsNotice ?? undefined,
+        editorMap: state.editorMap,
+        editorTool: state.editorTool,
+        editorDir: state.editorDir,
+        editorParam: state.editorParam,
+        editorPushRegs: state.editorPushRegs,
+        editorString: state.editorString,
+        editorBusy: state.editorBusy,
+      });
     case "home":
     default:
       return renderHomeGateHtml();
@@ -1249,6 +1415,16 @@ function renderTurnOrderPill(turnOrder: number | undefined): string {
   return `<span class="turn-order-pill${isFirst ? " is-first" : ""}">${escapeHtml(formatTurnOrderText(turnOrder))}</span>`;
 }
 
+function renderAbandonedHtml(game: ClientGameView): string {
+  const reason = (game.abandoned_reason ?? "").trim() || "The host ended this match.";
+  return `<section class="abandoned-banner" role="alert">
+    <p class="eyebrow" style="color:#fda4af;">Room ${escapeHtml(game.code)}</p>
+    <h2>Match Ended</h2>
+    <p>${escapeHtml(reason)}</p>
+    <button type="button" class="btn btn-primary" data-action="leave-home">Return to Home</button>
+  </section>`;
+}
+
 function renderPlayerStatusCard(p: PlayerPublicView, game: ClientGameView, curEv: StepEventView | null): string {
   const snap = curEv?.robots.find((r) => r.id === p.id) ?? null;
   const energy = snap ? snap.energy : p.energy;
@@ -1257,6 +1433,12 @@ function renderPlayerStatusCard(p: PlayerPublicView, game: ClientGameView, curEv
   const faults = snap ? snap.faults_count : p.faults_count;
   const turnOrder = snap?.turn_order ?? p.turn_order ?? 0;
   const isSelf = p.id === game.self_id;
+  const revealWinner = shouldRevealWinner(
+    game,
+    state.playbackActive,
+    state.playbackIndex,
+    state.playbackCountdownSec,
+  );
 
   const tags: string[] = [];
   if (turnOrder > 0 && !rebooting) tags.push(renderTurnOrderPill(turnOrder));
@@ -1265,9 +1447,13 @@ function renderPlayerStatusCard(p: PlayerPublicView, game: ClientGameView, curEv
   if (p.is_bot) tags.push(`<span class="tag tag-bot">Bot</span>`);
   if (rebooting) tags.push(`<span class="tag tag-reboot">Reboot</span>`);
   else if (game.phase === "programming" && p.locked) tags.push(`<span class="tag tag-locked">Locked</span>`);
+  else if (revealWinner && p.id === game.winner_id) tags.push(`<span class="tag tag-vip">Winner</span>`);
+  else if (revealWinner && game.phase === "finished") tags.push(`<span class="tag">Finished</span>`);
 
   const cpText =
-    nextCp > game.board.checkpoint_count ? "WIN" : `${Math.max(0, nextCp - 1)}/${game.board.checkpoint_count}`;
+    nextCp > game.board.checkpoint_count && revealWinner
+      ? "WIN"
+      : `${Math.min(game.board.checkpoint_count, Math.max(0, nextCp - 1))}/${game.board.checkpoint_count}`;
 
   return `<article class="player-card ${isSelf ? "is-self" : ""} ${rebooting ? "is-rebooting" : ""}">
     <div class="player-card-top">
@@ -1291,6 +1477,12 @@ function renderPlayerStatusCard(p: PlayerPublicView, game: ClientGameView, curEv
 }
 
 function renderStreamLockBoard(game: ClientGameView, curEv: StepEventView | null): string {
+  const revealWinner = shouldRevealWinner(
+    game,
+    state.playbackActive,
+    state.playbackIndex,
+    state.playbackCountdownSec,
+  );
   return sortPlayersByTurnOrder(game.players, curEv)
     .map((p) => {
       const snap = curEv?.robots.find((r) => r.id === p.id) ?? null;
@@ -1300,18 +1492,22 @@ function renderStreamLockBoard(game: ClientGameView, curEv: StepEventView | null
       const faults = snap ? snap.faults_count : p.faults_count;
       const turnOrder = snap?.turn_order ?? p.turn_order ?? 0;
       const cpText =
-        nextCp > game.board.checkpoint_count ? "WIN" : `${Math.max(0, nextCp - 1)}/${game.board.checkpoint_count}`;
+        nextCp > game.board.checkpoint_count && revealWinner
+          ? "WIN"
+          : `${Math.min(game.board.checkpoint_count, Math.max(0, nextCp - 1))}/${game.board.checkpoint_count}`;
 
       const statusBadge =
-        game.phase === "finished"
+        revealWinner
           ? p.id === game.winner_id
             ? `<span class="tag tag-vip">Winner</span>`
             : `<span class="tag">Finished</span>`
-          : rebooting
-            ? `<span class="tag tag-reboot">Reboot</span>`
-            : p.locked
-              ? `<span class="tag tag-locked">Locked ✓</span>`
-              : `<span class="tag tag-programming">Programming…</span>`;
+          : game.phase === "finished"
+            ? `<span class="tag tag-programming">Playing…</span>`
+            : rebooting
+              ? `<span class="tag tag-reboot">Reboot</span>`
+              : p.locked
+                ? `<span class="tag tag-locked">Locked ✓</span>`
+                : `<span class="tag tag-programming">Programming…</span>`;
 
       return `<div class="lock-row ${p.locked && game.phase === "programming" ? "is-locked" : ""} ${rebooting ? "is-rebooting" : ""}">
         <div class="player-identity" style="flex:1;">
@@ -1434,6 +1630,19 @@ function renderControllerViewHtml(game: ClientGameView): string {
   `;
 
   if (game.phase === "finished") {
+    if (!state.controllerResultsRevealed) {
+      return `
+        <div class="controller-shell">
+          ${idBar}
+          <section class="watch-screen-card countdown-card">
+            <span class="tag tag-host">Final Round</span>
+            <h2>Final Round Playing on Big Screen…</h2>
+            <p>Watch the Big Screen to see who crosses the final checkpoint first!</p>
+            <button type="button" class="btn btn-amber" data-action="reveal-controller-results">Reveal Results</button>
+          </section>
+        </div>
+      `;
+    }
     return `
       <div class="controller-shell">
         ${idBar}
@@ -1966,7 +2175,9 @@ function renderProgrammingTray(game: ClientGameView): string {
 }
 
 function renderWinnerBannerHtml(game: ClientGameView): string {
-  if (game.phase !== "finished") return "";
+  if (!shouldRevealWinner(game, state.playbackActive, state.playbackIndex, state.playbackCountdownSec)) {
+    return "";
+  }
   const canHost = canControlRoom(game, state.session);
   const obsClass = isDisplayScreen(state.session) ? ` class="obs-hide"` : "";
   return `<section class="winner-banner" role="status">
@@ -1992,7 +2203,9 @@ function renderNarrationEntriesHtml(game: ClientGameView, emptyText: string): st
   if (game.last_round_events.length === 0) {
     return `<p class="empty-state">${escapeHtml(emptyText)}</p>`;
   }
-  return game.last_round_events
+  const visible = getVisibleNarrationEvents(game, state.playbackActive, state.playbackIndex);
+  const hiddenCount = Math.max(0, game.last_round_events.length - visible.length);
+  const entriesHtml = visible
     .map((ev, idx) => {
       const active = state.playbackActive && idx === state.playbackIndex;
       const badge = ev.register > 0 ? `R${ev.register}` : "END";
@@ -2002,6 +2215,11 @@ function renderNarrationEntriesHtml(game: ClientGameView, emptyText: string): st
       </button>`;
     })
     .join("");
+  const liveNote =
+    hiddenCount > 0
+      ? `<p class="narration-live-note">Playing live… ${hiddenCount} more ${hiddenCount === 1 ? "step" : "steps"}</p>`
+      : "";
+  return entriesHtml + liveNote;
 }
 
 function renderArenaShell(root: HTMLElement, isStream: boolean, game: ClientGameView): void {
@@ -2289,6 +2507,12 @@ function render(): void {
     return;
   }
 
+  if (state.game.phase === "abandoned") {
+    resetMountedArena();
+    root.innerHTML = renderAbandonedHtml(state.game);
+    return;
+  }
+
   if (isDisplayScreen(state.session)) {
     if (state.game.phase === "lobby") {
       resetMountedArena();
@@ -2385,6 +2609,22 @@ async function openCreditsDialog(): Promise<void> {
   }
 }
 
+function renderTutorialStep(): void {
+  const body = document.getElementById("tutorial-dialog-body");
+  if (body) {
+    body.innerHTML = renderTutorialDialogHtml(state.tutorialStep);
+  }
+}
+
+function openTutorialDialog(stepIndex = 0): void {
+  state.tutorialStep = Math.max(0, Math.min(TUTORIAL_SLIDE_COUNT - 1, Math.trunc(stepIndex)));
+  const dialog = $<HTMLDialogElement>("tutorial-dialog");
+  renderTutorialStep();
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
 function openRulesDialog(): void {
   const dialog = $<HTMLDialogElement>("rules-dialog");
   if (!dialog.open) {
@@ -2414,6 +2654,9 @@ function setViewMode(mode: ViewMode): void {
 }
 
 function bindEvents(): void {
+  const tutorialDialog = $<HTMLDialogElement>("tutorial-dialog");
+  installDialogLightDismissFallback(tutorialDialog);
+
   const rulesDialog = $<HTMLDialogElement>("rules-dialog");
   $("rules-dialog-body").innerHTML = renderRulesDialogBodyHtml();
   installDialogLightDismissFallback(rulesDialog);
@@ -2481,12 +2724,48 @@ function bindEvents(): void {
     }
   });
 
+  $("btn-open-tutorial").addEventListener("click", () => openTutorialDialog(0));
   $("btn-open-rules").addEventListener("click", () => openRulesDialog());
-  $("btn-leave-room").addEventListener("click", () => leaveRoom());
+  $("btn-leave-room").addEventListener("click", () => leaveRoom(true));
   $("btn-view-controller").addEventListener("click", () => setViewMode("controller"));
   $("btn-view-full").addEventListener("click", () => setViewMode("full"));
 
+  tutorialDialog.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === "tutorial-prev") {
+      state.tutorialStep = Math.max(0, state.tutorialStep - 1);
+      renderTutorialStep();
+    } else if (action === "tutorial-next") {
+      state.tutorialStep = Math.min(TUTORIAL_SLIDE_COUNT - 1, state.tutorialStep + 1);
+      renderTutorialStep();
+    } else if (action === "tutorial-goto") {
+      const idx = Number(btn.dataset.step);
+      if (!Number.isNaN(idx)) {
+        state.tutorialStep = Math.max(0, Math.min(TUTORIAL_SLIDE_COUNT - 1, idx));
+        renderTutorialStep();
+      }
+    } else if (action === "tutorial-close") {
+      tutorialDialog.close();
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
+    if (tutorialDialog.open) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        state.tutorialStep = Math.max(0, state.tutorialStep - 1);
+        renderTutorialStep();
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        state.tutorialStep = Math.min(TUTORIAL_SLIDE_COUNT - 1, state.tutorialStep + 1);
+        renderTutorialStep();
+        return;
+      }
+    }
     if (e.key === "Escape" && state.controlsDrawerOpen) {
       state.controlsDrawerOpen = false;
       const drawerEl = document.getElementById("controls-drawer");
@@ -2551,6 +2830,20 @@ function bindEvents(): void {
       const card = target.closest(".delay-slider-card");
       const lbl = card?.querySelector(".tag");
       if (lbl) lbl.textContent = delay === 0 ? "Off (0s)" : `${delay}s`;
+    } else if (target.id === "maps-search-input") {
+      state.mapsSearch = target.value;
+      if (mapsSearchTimer !== null) window.clearTimeout(mapsSearchTimer);
+      mapsSearchTimer = window.setTimeout(() => {
+        void fetchCustomMaps();
+      }, 260);
+    } else if (target.id === "ed-name") {
+      state.editorMap = { ...state.editorMap, name: target.value };
+    } else if (target.id === "ed-author") {
+      state.editorMap = { ...state.editorMap, author: target.value };
+    } else if (target.id === "ed-desc") {
+      state.editorMap = { ...state.editorMap, description: target.value };
+    } else if (target.id === "ed-string-input") {
+      state.editorString = target.value;
     }
   });
 
@@ -2576,6 +2869,24 @@ function bindEvents(): void {
         (s) => defaultApi.setOptions(s.code, s.token, sab, delay),
         delay === 0 ? "Stream delay turned off." : `Stream delay set to ${delay}s.`,
       );
+    } else if (target.id === "maps-sort-select") {
+      const val = target.value;
+      state.mapsSort = val === "plays" || val === "newest" ? val : "votes";
+      void fetchCustomMaps();
+    } else if (target.id === "ed-width") {
+      const w = Number(target.value);
+      if (!Number.isNaN(w)) {
+        state.editorMap = resizeCustomMap(state.editorMap, w, state.editorMap.height);
+        render();
+      }
+    } else if (target.id === "ed-height") {
+      const h = Number(target.value);
+      if (!Number.isNaN(h)) {
+        state.editorMap = resizeCustomMap(state.editorMap, state.editorMap.width, h);
+        render();
+      }
+    } else if (target.id === "ed-name" || target.id === "ed-author" || target.id === "ed-desc") {
+      render();
     }
   });
 
@@ -2623,6 +2934,225 @@ function bindEvents(): void {
       case "nav-stream":
         navigateLanding("stream");
         break;
+      case "nav-maps":
+        navigateLanding("maps");
+        break;
+      case "open-tutorial":
+        openTutorialDialog(0);
+        break;
+      case "leave-home":
+        leaveRoom(false);
+        break;
+      case "reveal-controller-results":
+        state.controllerResultsRevealed = true;
+        render();
+        break;
+      case "start-import-map": {
+        const input = root.querySelector<HTMLInputElement>("#start-map-import");
+        const raw = (input?.value ?? "").trim();
+        if (!raw) {
+          showToast("Paste a GOATMAP1: share string first.", "error");
+          break;
+        }
+        void (async () => {
+          try {
+            const imported = await defaultApi.createCustomMap(raw);
+            if (!state.customMaps.some((m) => m.id === imported.id)) {
+              state.customMaps = [imported, ...state.customMaps];
+            }
+            state.selectedBoardId = imported.id;
+            showToast(`Imported & selected "${imported.name}"!`, "success");
+            render();
+          } catch (err) {
+            showToast(formatError(err), "error");
+          }
+        })();
+        break;
+      }
+      case "maps-tab": {
+        const tab = btn.dataset.tab === "editor" ? "editor" : "browse";
+        state.mapsTab = tab;
+        state.mapsError = null;
+        state.mapsNotice = null;
+        if (tab === "browse") void fetchCustomMaps();
+        render();
+        break;
+      }
+      case "maps-import-string": {
+        const input = root.querySelector<HTMLInputElement>("#maps-import-input");
+        const raw = (input?.value ?? "").trim();
+        if (!raw) {
+          state.mapsError = "Paste a GOATMAP1: string to import.";
+          render();
+          break;
+        }
+        state.mapsError = null;
+        state.mapsNotice = null;
+        void (async () => {
+          try {
+            const imported = await defaultApi.createCustomMap(raw);
+            state.mapsNotice = `Imported "${imported.name}"!`;
+            await fetchCustomMaps();
+            render();
+          } catch (err) {
+            state.mapsError = formatError(err);
+            render();
+          }
+        })();
+        break;
+      }
+      case "maps-vote": {
+        const mapId = btn.dataset.mapId;
+        if (!mapId) break;
+        void (async () => {
+          try {
+            const res = await defaultApi.voteCustomMap(mapId, state.voterId);
+            state.customMaps = state.customMaps.map((m) =>
+              m.id === mapId ? { ...m, votes: res.votes, has_voted: res.has_voted } : m,
+            );
+            render();
+          } catch (err) {
+            state.mapsError = formatError(err);
+            render();
+          }
+        })();
+        break;
+      }
+      case "maps-copy-string": {
+        const mapId = btn.dataset.mapId;
+        const found = state.customMaps.find((m) => m.id === mapId);
+        if (found) {
+          copyText(found.export_string, `Copied share string for "${found.name}"!`, found.export_string);
+        }
+        break;
+      }
+      case "maps-remix": {
+        const mapId = btn.dataset.mapId;
+        const found = state.customMaps.find((m) => m.id === mapId);
+        if (!found) break;
+        try {
+          const decoded = decodeCustomMapString(found.export_string);
+          state.editorMap = { ...decoded, name: `${decoded.name.slice(0, 32)} Remix` };
+          state.editorString = found.export_string;
+          state.mapsTab = "editor";
+          state.mapsNotice = `Loaded "${found.name}" into the Map Editor.`;
+          state.mapsError = null;
+          render();
+        } catch (err) {
+          state.mapsError = formatError(err);
+          render();
+        }
+        break;
+      }
+      case "maps-play": {
+        const mapId = btn.dataset.mapId;
+        if (!mapId) break;
+        state.selectedBoardId = mapId;
+        navigateLanding("start");
+        break;
+      }
+      case "ed-tool": {
+        const tool = btn.dataset.tool as EditorTool | undefined;
+        if (tool) {
+          state.editorTool = tool;
+          render();
+        }
+        break;
+      }
+      case "ed-dir": {
+        const dir = btn.dataset.dir as Dir | undefined;
+        if (dir === "N" || dir === "E" || dir === "S" || dir === "W") {
+          state.editorDir = dir;
+          render();
+        }
+        break;
+      }
+      case "ed-param": {
+        const p = Number(btn.dataset.param);
+        if (!Number.isNaN(p) && p >= 1 && p <= 6) {
+          state.editorParam = p;
+          render();
+        }
+        break;
+      }
+      case "ed-push-reg": {
+        const r = Number(btn.dataset.reg);
+        if (!Number.isNaN(r) && r >= 1 && r <= 5) {
+          const has = state.editorPushRegs.includes(r);
+          state.editorPushRegs = has
+            ? state.editorPushRegs.filter((v) => v !== r)
+            : [...state.editorPushRegs, r].sort((a, b) => a - b);
+          if (state.editorPushRegs.length === 0) state.editorPushRegs = [r];
+          render();
+        }
+        break;
+      }
+      case "ed-cell": {
+        const gx = Number(btn.dataset.gridX);
+        const gy = Number(btn.dataset.gridY);
+        if (!Number.isNaN(gx) && !Number.isNaN(gy)) {
+          state.editorMap = applyEditorTool(
+            state.editorMap,
+            gx,
+            gy,
+            state.editorTool,
+            state.editorDir,
+            state.editorParam,
+            state.editorPushRegs,
+          );
+          render();
+        }
+        break;
+      }
+      case "ed-reset":
+        state.editorMap = createStarterCustomMap(state.editorMap.width, state.editorMap.height);
+        state.mapsNotice = "Reset editor to starter template.";
+        state.mapsError = null;
+        render();
+        break;
+      case "ed-export": {
+        const encoded = encodeCustomMapString(state.editorMap);
+        state.editorString = encoded;
+        copyText(encoded, "Exported & copied GOATMAP1: share string!", "Share string generated in box.");
+        render();
+        break;
+      }
+      case "ed-import": {
+        const input = root.querySelector<HTMLInputElement>("#ed-string-input");
+        const raw = (input?.value ?? state.editorString).trim();
+        try {
+          state.editorMap = decodeCustomMapString(raw);
+          state.editorString = raw;
+          state.mapsNotice = `Loaded "${state.editorMap.name}" into editor.`;
+          state.mapsError = null;
+        } catch (err) {
+          state.mapsError = formatError(err);
+        }
+        render();
+        break;
+      }
+      case "ed-publish": {
+        if (state.editorBusy) break;
+        state.editorBusy = true;
+        state.mapsError = null;
+        state.mapsNotice = null;
+        render();
+        void (async () => {
+          try {
+            const published = await defaultApi.createCustomMap(state.editorMap);
+            state.customMaps = [published, ...state.customMaps.filter((m) => m.id !== published.id)];
+            state.selectedBoardId = published.id;
+            showToast(`Published "${published.name}"!`, "success");
+            navigateLanding("start");
+          } catch (err) {
+            state.mapsError = formatError(err);
+          } finally {
+            state.editorBusy = false;
+            render();
+          }
+        })();
+        break;
+      }
       case "set-start-mode": {
         const mode = btn.dataset.mode === "standard" ? "standard" : "stream";
         state.startMode = mode;
@@ -2973,6 +3503,9 @@ async function init(): Promise<void> {
 
   render();
   await fetchBoards();
+  if (state.landingPage === "maps" || state.landingPage === "start") {
+    await fetchCustomMaps();
+  }
 }
 
 void init();

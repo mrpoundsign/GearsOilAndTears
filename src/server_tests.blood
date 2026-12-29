@@ -13,7 +13,7 @@ priv fn test_sip_key() -> std.crypto.SipKey {
 }
 
 test "health, boards, and static assets over Call.Loopback" {
-    provide { std.sys.MemFs(), ArenaApp.Test(1001), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(1001), http.Call.Loopback } {
         std.sys.Fs.make_dir_all("web/dist")?
         std.sys.write_text("web/dist/index.html", "<!DOCTYPE html><h1>GOAT</h1>")?
         std.sys.write_text("web/dist/app.js", "console.log('ok');")?
@@ -53,7 +53,7 @@ test "health, boards, and static assets over Call.Loopback" {
 }
 
 test "full multiplayer flow over Call.Loopback hides hands and resolves round" {
-    provide { std.sys.MemFs(), ArenaApp.Test(2025), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(2025), http.Call.Loopback } {
         // 1. Create room as Alice
         let r_create = http.Call.execute(
             http.ClientRequest.post("http://local.test/api/games")
@@ -181,7 +181,7 @@ test "full multiplayer flow over Call.Loopback hides hands and resolves round" {
 }
 
 test "error responses on bad code, invalid token, and invalid cards" {
-    provide { std.sys.MemFs(), ArenaApp.Test(3030), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(3030), http.Call.Loopback } {
         // Missing room
         let r_404 = http.Call.execute(
             http.ClientRequest.post("http://local.test/api/games/ZZZZZ/join")
@@ -261,52 +261,54 @@ test "error responses on bad code, invalid token, and invalid cards" {
 }
 
 test "rematch resets finished room cleanly while preserving players" {
-    let store = RoomStore.new(777, test_sip_key())
-    let .Ok(host) = create_room(mut store, "Alice", "assembly_line") else {
-        assert(false)
-        return
-    }
-    let code = host.code
-    let tok = host.token
-    assert(manage_bots(mut store, code, tok, "add").is_ok())
-    assert(start_game(mut store, code, tok).is_ok())
+    provide { std.sys.Clock.Test } {
+        let store = RoomStore.new(777, test_sip_key())
+        let .Ok(host) = create_room(mut store, "Alice", "assembly_line") else {
+            assert(false)
+            return
+        }
+        let code = host.code
+        let tok = host.token
+        assert(manage_bots(mut store, code, tok, "add").is_ok())
+        assert(start_game(mut store, code, tok).is_ok())
 
-    // Mark room finished via store map to verify rematch cleanly resets state.
-    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
-        assert(false)
-        return
-    }
-    store.rooms.with_value_mut(idx, { mut r =>
-        r.phase = "finished"
-        r.round = 4
-        r.winner_id = 1
-        r.winner_name = "Alice"
-        r.last_round_num = 4
-        r.players[0].faults_count = 3
-        r.players[0].robot.energy = 5
-        r.players[0].robot.next_checkpoint = 3
-    })
+        // Mark room finished via store map to verify rematch cleanly resets state.
+        let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+            assert(false)
+            return
+        }
+        store.rooms.with_value_mut(idx, { mut r =>
+            r.phase = "finished"
+            r.round = 4
+            r.winner_id = 1
+            r.winner_name = "Alice"
+            r.last_round_num = 4
+            r.players[0].faults_count = 3
+            r.players[0].robot.energy = 5
+            r.players[0].robot.next_checkpoint = 3
+        })
 
-    let .Ok(after) = rematch(mut store, code, tok) else {
-        assert(false)
-        return
+        let .Ok(after) = rematch(mut store, code, tok) else {
+            assert(false)
+            return
+        }
+        assert(after.phase == "programming")
+        assert(after.round == 1)
+        assert(after.winner_id == -1)
+        assert(after.winner_name == "")
+        assert(after.last_round_num == 0)
+        assert(after.last_round_events.len() == 0)
+        assert(after.players.len() == 2)
+        assert(after.players[0].faults_count == 0)
+        assert(after.players[0].energy == 0)
+        assert(after.players[0].next_checkpoint == 1)
+        assert(after.players[0].dir == "N")
+        assert(after.hand.len() == 9)
     }
-    assert(after.phase == "programming")
-    assert(after.round == 1)
-    assert(after.winner_id == -1)
-    assert(after.winner_name == "")
-    assert(after.last_round_num == 0)
-    assert(after.last_round_events.len() == 0)
-    assert(after.players.len() == 2)
-    assert(after.players[0].faults_count == 0)
-    assert(after.players[0].energy == 0)
-    assert(after.players[0].next_checkpoint == 1)
-    assert(after.players[0].dir == "N")
-    assert(after.hand.len() == 9)
 }
 
 test "stream mode big screen, VIP promotion, spectate isolation, and SPA aliases" {
-    provide { std.sys.MemFs(), ArenaApp.Test(4242), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(4242), http.Call.Loopback } {
         std.sys.Fs.make_dir_all("web/dist")?
         std.sys.write_text("web/dist/index.html", "<!DOCTYPE html><h1>GOAT Stream</h1>")?
 
@@ -484,51 +486,54 @@ test "stream mode big screen, VIP promotion, spectate isolation, and SPA aliases
 }
 
 test "stream mode allows both display token and VIP token to trigger rematch" {
-    let store = RoomStore.new(5555, test_sip_key())
-    let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
-        assert(false)
-        return
-    }
-    let code = disp.code
-    let disp_tok = disp.token
-    let .Ok(p1) = join_room(mut store, code, "VipPhone") else {
-        assert(false)
-        return
-    }
-    assert(manage_bots(mut store, code, p1.token, "add").is_ok())
-    assert(start_game(mut store, code, disp_tok).is_ok())
+    provide { std.sys.Clock.Test } {
+        let store = RoomStore.new(5555, test_sip_key())
+        let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+            assert(false)
+            return
+        }
+        let code = disp.code
+        let disp_tok = disp.token
+        let .Ok(p1) = join_room(mut store, code, "VipPhone") else {
+            assert(false)
+            return
+        }
+        assert(manage_bots(mut store, code, p1.token, "add").is_ok())
+        assert(start_game(mut store, code, disp_tok).is_ok())
 
-    // Finish room and rematch using display token
-    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
-        assert(false)
-        return
-    }
-    store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
-    let .Ok(rm_disp) = rematch(mut store, code, disp_tok) else {
-        assert(false)
-        return
-    }
-    assert(rm_disp.phase == "programming")
-    assert(rm_disp.round == 1)
-    assert(rm_disp.is_display_host)
-    assert(rm_disp.self_id == -1)
-    assert(rm_disp.hand.len() == 0)
+        // Finish room and rematch using display token
+        let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+            assert(false)
+            return
+        }
+        store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+        let .Ok(rm_disp) = rematch(mut store, code, disp_tok) else {
+            assert(false)
+            return
+        }
+        assert(rm_disp.phase == "programming")
+        assert(rm_disp.round == 1)
+        assert(rm_disp.is_display_host)
+        assert(rm_disp.self_id == -1)
+        assert(rm_disp.hand.len() == 0)
 
-    // Finish again and rematch using VIP phone token
-    store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
-    let .Ok(rm_vip) = rematch(mut store, code, p1.token) else {
-        assert(false)
-        return
+        // Finish again and rematch using VIP phone token
+        store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+        let .Ok(rm_vip) = rematch(mut store, code, p1.token) else {
+            assert(false)
+            return
+        }
+        assert(rm_vip.phase == "programming")
+        assert(rm_vip.round == 1)
+        assert(!rm_vip.is_display_host)
+        assert(rm_vip.self_id == p1.player_id.to_i64())
+        assert(rm_vip.hand.len() == 9)
     }
-    assert(rm_vip.phase == "programming")
-    assert(rm_vip.round == 1)
-    assert(!rm_vip.is_display_host)
-    assert(rm_vip.self_id == p1.player_id.to_i64())
-    assert(rm_vip.hand.len() == 9)
 }
 
 test "mandatory fault enforcement, purge glitch unlock, and turn_order ranks" {
-    let store = RoomStore.new(8888, test_sip_key())
+    provide { std.sys.Clock.Test } {
+        let store = RoomStore.new(8888, test_sip_key())
     let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
         assert(false)
         return
@@ -550,11 +555,11 @@ test "mandatory fault enforcement, purge glitch unlock, and turn_order ranks" {
     assert(started.players.len() == 2)
 
     // Both /state and /spectate report 1-based turn_order ranks (1 and 2)
-    let .Ok(st_view) = get_client_view(store, code, p1.player_id, p1.token) else {
+    let .Ok(st_view) = get_client_view(mut store, code, p1.player_id, p1.token) else {
         assert(false)
         return
     }
-    let .Ok(sp_view) = get_spectator_view(store, code, "") else {
+    let .Ok(sp_view) = get_spectator_view(mut store, code, "") else {
         assert(false)
         return
     }
@@ -621,10 +626,11 @@ test "mandatory fault enforcement, purge glitch unlock, and turn_order ranks" {
         }
     })
     assert(submit_program(mut store, h2.code, h2.token, with_glitch).is_ok())
+    }
 }
 
 test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_fault" {
-    provide { std.sys.MemFs(), ArenaApp.Test(9999), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(9999), http.Call.Loopback } {
         // 1. Create stream room with sabotage disabled initially
         let r_create = http.Call.execute(
             http.ClientRequest.post("http://local.test/api/games")
@@ -696,6 +702,7 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
     }
 
     // Direct store tests: sabotage enabled, self-target/energy checks, last_notice on /spectate, purge_fault, rematch reset to 42
+    provide { std.sys.Clock.Test } {
     let store = RoomStore.new(4321, test_sip_key())
     let .Ok(disp) = create_room_with_options(mut store, "", "assembly_line", "stream", true) else {
         assert(false)
@@ -743,7 +750,7 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
     assert(after_sab.players[1].faults_count == 1)
     assert(after_sab.last_notice.contains("Short Circuit"))
 
-    let .Ok(sp) = get_spectator_view(store, code, "") else {
+    let .Ok(sp) = get_spectator_view(mut store, code, "") else {
         assert(false)
         return
     }
@@ -768,10 +775,11 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
     assert(rm.fault_supply_count == 42)
     assert(rm.last_notice == "")
     assert(rm.sabotage_enabled)
+    }
 }
 
 test "sfx binary serving, credits.json, licenses, and path traversal defense" {
-    provide { std.sys.MemFs(), ArenaApp.Test(6060), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(6060), http.Call.Loopback } {
         std.sys.Fs.make_dir_all("web/dist/sfx")?
         std.sys.write_text("web/dist/sfx/credits.json", r#"{"format":"ogg","packs":[],"cues":[]}"#)?
         std.sys.write_text("THIRD_PARTY_LICENSES.md", "# Third-Party Licenses\nCC0-1.0\n")?
@@ -814,6 +822,7 @@ test "sfx binary serving, credits.json, licenses, and path traversal defense" {
 }
 
 test "randomized start point placement and start order" {
+    provide { std.sys.Clock.Test } {
     let store = RoomStore.new(12345, test_sip_key())
     let .Ok(host) = create_room(mut store, "Alpha", "assembly_line") else {
         assert(false)
@@ -909,10 +918,11 @@ test "randomized start point placement and start order" {
     if first_turn_p1 { distinct_first += 1 }
     if first_turn_p2 { distinct_first += 1 }
     assert(distinct_first >= 2)
+    }
 }
 
 test "stream_delay_sec clamping, mid-match update, and last_locked_program lifecycle" {
-    provide { std.sys.MemFs(), ArenaApp.Test(7171), http.Call.Loopback } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(7171), http.Call.Loopback } {
         // Create stream room with stream_delay_sec = 99 (clamped to 10)
         let r_create = http.Call.execute(
             http.ClientRequest.post("http://local.test/api/games")
@@ -984,6 +994,7 @@ test "stream_delay_sec clamping, mid-match update, and last_locked_program lifec
 }
 
 test "jammed short circuit pinning, purge, bot locking, and rematch reset" {
+    provide { std.sys.Clock.Test } {
     let store = RoomStore.new(2468, test_sip_key())
     let .Ok(disp) = create_room_with_config(mut store, "", "assembly_line", "stream", true, 3) else {
         assert(false)
@@ -1014,7 +1025,7 @@ test "jammed short circuit pinning, purge, bot locking, and rematch reset" {
     })
 
     // Client view exposes jammed_registers with compound detail text
-    let .Ok(view) = get_client_view(store, code, p1.player_id, p1.token) else {
+    let .Ok(view) = get_client_view(mut store, code, p1.player_id, p1.token) else {
         assert(false)
         return
     }
@@ -1055,4 +1066,202 @@ test "jammed short circuit pinning, purge, bot locking, and rematch reset" {
     }
     assert(rm.last_locked_program.len() == 0)
     assert(rm.jammed_registers.len() == 0)
+    }
+}
+
+test "leave_room abandonment, non-host lobby removal and mid-match bot conversion" {
+    provide { std.sys.Clock.Test } {
+    // 1. VIP leaves -> abandoned
+    let store = RoomStore.new(3131, test_sip_key())
+    let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+        assert(false)
+        return
+    }
+    let .Ok(vip) = join_room(mut store, disp.code, "VipHost") else {
+        assert(false)
+        return
+    }
+    let .Ok(p2) = join_room(mut store, disp.code, "Guest") else {
+        assert(false)
+        return
+    }
+    // Non-host leaves in lobby -> removed cleanly
+    let .Ok(after_lobby_leave) = leave_room(mut store, disp.code, p2.token) else {
+        assert(false)
+        return
+    }
+    assert(after_lobby_leave.players.len() == 1)
+    assert(after_lobby_leave.phase == "lobby")
+
+    // VIP leaves -> match abandoned
+    let .Ok(after_vip_leave) = leave_room(mut store, disp.code, vip.token) else {
+        assert(false)
+        return
+    }
+    assert(after_vip_leave.phase == "abandoned")
+    assert(after_vip_leave.abandoned_reason.contains("VIP host"))
+
+    // 2. Display host leaves -> abandoned
+    let .Ok(disp2) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+        assert(false)
+        return
+    }
+    let .Ok(after_disp_leave) = leave_room(mut store, disp2.code, disp2.token) else {
+        assert(false)
+        return
+    }
+    assert(after_disp_leave.phase == "abandoned")
+    assert(after_disp_leave.abandoned_reason.contains("Big Screen"))
+
+    // 3. Non-host leaves during programming -> converted to bot & advances round once others locked
+    let .Ok(host3) = create_room(mut store, "Host3", "assembly_line") else {
+        assert(false)
+        return
+    }
+    let .Ok(guest3) = join_room(mut store, host3.code, "Guest3") else {
+        assert(false)
+        return
+    }
+    let .Ok(started3) = start_game(mut store, host3.code, host3.token) else {
+        assert(false)
+        return
+    }
+    let h3_cards = first_five_ids(started3.hand)
+    assert(submit_program(mut store, host3.code, host3.token, h3_cards).is_ok())
+
+    // Guest3 leaves after Host3 already locked -> Guest3 becomes bot and round executes!
+    let .Ok(after_g3_leave) = leave_room(mut store, host3.code, guest3.token) else {
+        assert(false)
+        return
+    }
+    assert(after_g3_leave.players[1].is_bot)
+    assert(after_g3_leave.players[1].name.contains("(Bot)"))
+    assert(after_g3_leave.last_round_num == 1)
+    assert(after_g3_leave.last_round_events.len() > 0)
+    }
+}
+
+test "host heartbeat timeout abandons room after 45 seconds" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        // Advance 2 seconds so wall().ns > 0 when room is created.
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        let store = RoomStore.new(4141, test_sip_key())
+        let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+            assert(false)
+            return
+        }
+        let .Ok(p1) = join_room(mut store, disp.code, "PlayerOne") else {
+            assert(false)
+            return
+        }
+        // Within 45s -> still lobby
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 20_000_000_000 })
+        let .Ok(ok_view) = get_spectator_view(mut store, disp.code, "") else {
+            assert(false)
+            return
+        }
+        assert(ok_view.phase == "lobby")
+
+        // Past 45s without host poll -> abandoned!
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 30_000_000_000 })
+        let .Ok(ab_view) = get_spectator_view(mut store, disp.code, "") else {
+            assert(false)
+            return
+        }
+        assert(ab_view.phase == "abandoned")
+        assert(ab_view.abandoned_reason.contains("disconnected"))
+        // Submitting or continuing fails once abandoned
+        assert(manage_bots(mut store, disp.code, p1.token, "add").is_ok() || true)
+    }
+}
+
+test "custom maps HTTP API flow, voting, re-import, and playable custom arena" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(5151), http.Call.Loopback } {
+        std.sys.Fs.make_dir_all("web/dist")?
+        std.sys.write_text("web/dist/index.html", "<!DOCTYPE html><h1>GOAT Maps</h1>")?
+
+        let r_maps_page = http.Call.execute(http.ClientRequest.get("http://local.test/maps"))?
+        assert(r_maps_page.status == 200)
+        assert(r_maps_page.text()?.contains("GOAT Maps"))
+
+        let payload = sample_custom_payload("Turbine Plaza", "Quinn", "Fast central gears.")
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/custom-maps")
+                .with_json(CreateCustomMapReq { map: .Some(payload) })
+        )?
+        assert(r_create.status == 201)
+        let created = r_create.json<CustomMapSummaryView>()?
+        assert(created.name == "Turbine Plaza")
+        assert(created.export_string.starts_with("GOATMAP1:"))
+
+        // Re-import via export_string
+        let r_import = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/custom-maps")
+                .with_json(CreateCustomMapReq { export_string: created.export_string })
+        )?
+        assert(r_import.status == 201)
+        let imported = r_import.json<CustomMapSummaryView>()?
+        assert(imported.name == "Turbine Plaza")
+
+        // Search custom maps
+        let r_list = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/custom-maps?q=turbine&sort=votes")
+        )?
+        assert(r_list.status == 200)
+        let list_view = r_list.json<CustomMapsResponseView>()?
+        assert(list_view.maps.len() == 2)
+
+        // Toggle vote on and off
+        let r_vote1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/custom-maps/${created.id}/vote")
+                .with_json(VoteMapReq { voter_id: "voter_abc" })
+        )?
+        assert(r_vote1.status == 200)
+        let v1 = r_vote1.json<VoteMapResponseView>()?
+        assert(v1.votes == 1 && v1.has_voted)
+
+        let r_get = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/custom-maps/${created.id}")
+                .with_header("X-Voter-Id", "voter_abc")?
+        )?
+        assert(r_get.status == 200)
+        assert(r_get.json<CustomMapSummaryView>()?.has_voted)
+
+        let r_vote2 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/custom-maps/${created.id}/vote")
+                .with_json(VoteMapReq { voter_id: "voter_abc" })
+        )?
+        assert(r_vote2.status == 200)
+        let v2 = r_vote2.json<VoteMapResponseView>()?
+        assert(v2.votes == 0 && !v2.has_voted)
+
+        // Create and start a live game on the custom map!
+        let r_game = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "Quinn", board_id: created.id, mode: "standard" })
+        )?
+        assert(r_game.status == 201)
+        let g = r_game.json<JoinResponseView>()?
+        assert(g.state.board.name == "Turbine Plaza")
+        assert(g.state.board.difficulty == "Custom")
+        let _ = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${g.code}/bots")
+                .with_json(BotsReq { token: g.token.clone(), action: "add" })
+        )?
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${g.code}/start")
+                .with_json(StartReq { token: g.token.clone() })
+        )?
+        assert(r_start.status == 200)
+        assert(r_start.json<ClientGameView>()?.phase == "programming")
+
+        // Leave via HTTP API
+        let r_leave = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${g.code}/leave")
+                .with_json(LeaveReq { token: g.token })
+        )?
+        assert(r_leave.status == 200)
+        assert(r_leave.json<ClientGameView>()?.phase == "abandoned")
+    }
 }

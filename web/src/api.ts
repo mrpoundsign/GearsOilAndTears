@@ -1,10 +1,14 @@
 import type {
   BoardsResponseView,
   ClientGameView,
+  CustomMapPayload,
+  CustomMapsResponseView,
+  CustomMapSummaryView,
   ErrorResponseView,
   GameMode,
   HealthResponseView,
   JoinResponseView,
+  VoteMapResponseView,
 } from "./types";
 
 export class ApiError extends Error {
@@ -220,6 +224,63 @@ export class ArenaApiClient {
       headers: { "X-Player-Token": token },
       body: JSON.stringify({ token }),
     });
+  }
+
+  public leaveGame(code: string, token: string): Promise<ClientGameView> {
+    const cleanCode = encodeURIComponent(code.trim().toUpperCase());
+    return this.requestJson<ClientGameView>(`/api/games/${cleanCode}/leave`, {
+      method: "POST",
+      headers: { "X-Player-Token": token },
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  public listCustomMaps(
+    query = "",
+    sort: "votes" | "plays" | "newest" = "votes",
+    voterId = "",
+  ): Promise<CustomMapsResponseView> {
+    const params = new URLSearchParams();
+    if (query.trim().length > 0) params.set("q", query.trim());
+    params.set("sort", sort);
+    if (voterId.trim().length > 0) params.set("voter_id", voterId.trim());
+    const headers: Record<string, string> = {};
+    if (voterId.trim().length > 0) headers["X-Voter-Id"] = voterId.trim();
+    return this.requestJson<CustomMapsResponseView>(`/api/custom-maps?${params.toString()}`, {
+      headers,
+    });
+  }
+
+  public createCustomMap(
+    payloadOrExport: CustomMapPayload | string,
+  ): Promise<CustomMapSummaryView> {
+    const body =
+      typeof payloadOrExport === "string"
+        ? { export_string: payloadOrExport }
+        : { map: payloadOrExport };
+    return this.requestJson<CustomMapSummaryView>("/api/custom-maps", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  public getCustomMap(id: string, voterId = ""): Promise<CustomMapSummaryView> {
+    const headers: Record<string, string> = {};
+    const qs = voterId.trim().length > 0 ? `?${new URLSearchParams({ voter_id: voterId.trim() }).toString()}` : "";
+    if (voterId.trim().length > 0) headers["X-Voter-Id"] = voterId.trim();
+    return this.requestJson<CustomMapSummaryView>(`/api/custom-maps/${encodeURIComponent(id.trim())}${qs}`, {
+      headers,
+    });
+  }
+
+  public voteCustomMap(id: string, voterId: string): Promise<VoteMapResponseView> {
+    return this.requestJson<VoteMapResponseView>(
+      `/api/custom-maps/${encodeURIComponent(id.trim())}/vote`,
+      {
+        method: "POST",
+        body: JSON.stringify({ voter_id: voterId }),
+      },
+    );
   }
 }
 

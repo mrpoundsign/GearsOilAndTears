@@ -312,7 +312,7 @@ pub fn compute_turn_order_ranks(room: GameRoom) -> Vec<u64> {
     if room.phase == "lobby" {
         return ranks
     }
-    let board_opt = get_board(room.board_id)
+    let board_opt = room_board(room)
     let .Some(b) = board_opt else {
         return ranks
     }
@@ -770,7 +770,7 @@ pub fn choose_bot_program(room: GameRoom, player_id: u64) -> Vec<u64> {
         return ids
     }
 
-    let board_opt = get_board(room.board_id)
+    let board_opt = room_board(room)
     let .Some(b) = board_opt else {
         let ids: Vec<u64> = Vec.with_capacity(5)
         for i in 0..5 {
@@ -1730,7 +1730,7 @@ priv fn run_energy_and_checkpoints(mut room: GameRoom, b: Board, register: u64) 
 // ============================================================
 
 pub fn execute_round(mut room: GameRoom) {
-    let board_opt = get_board(room.board_id)
+    let board_opt = room_board(room)
     let .Some(b) = board_opt else {
         return
     }

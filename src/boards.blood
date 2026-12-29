@@ -35,6 +35,26 @@ priv fn str_to_dir(s: str) -> Option<Dir> {
     .None
 }
 
+pub fn str_to_dir_pub(s: str) -> Option<Dir> {
+    str_to_dir(s)
+}
+
+pub fn str_to_tile_kind(s: str) -> Option<TileKind> {
+    if s == "floor" { return .Some(.Floor) }
+    if s == "pit" { return .Some(.Pit) }
+    if s == "conveyor" { return .Some(.Conveyor) }
+    if s == "express_conveyor" { return .Some(.ExpressConveyor) }
+    if s == "gear_cw" { return .Some(.GearCw) }
+    if s == "gear_ccw" { return .Some(.GearCcw) }
+    if s == "push_panel" { return .Some(.PushPanel) }
+    if s == "energy" { return .Some(.Energy) }
+    if s == "reboot" { return .Some(.Reboot) }
+    if s == "antenna" { return .Some(.Antenna) }
+    if s == "spawn" { return .Some(.Spawn) }
+    if s == "checkpoint" { return .Some(.Checkpoint) }
+    .None
+}
+
 pub fn dir_opposite(d: Dir) -> Dir {
     match d {
         .N => .S
@@ -720,6 +740,13 @@ pub fn get_board(id: str) -> Option<Board> {
         return .Some(build_pitfall_gauntlet())
     }
     .None
+}
+
+pub fn room_board(room: GameRoom) -> Option<Board> {
+    if room.custom_board is .Some(b) {
+        return .Some(b.clone())
+    }
+    get_board(room.board_id)
 }
 
 pub fn list_board_summaries() -> Vec<BoardSummaryView> {

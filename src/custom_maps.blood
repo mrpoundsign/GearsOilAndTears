@@ -1,0 +1,639 @@
+namespace goat
+
+// 5 days in seconds: unused community maps expire after this window.
+pub const CUSTOM_MAP_TTL_SEC: i64 = 432000
+
+const MAP_STRING_PREFIX: str = "GOATMAP1:"
+
+@derive(std.Json)
+priv struct CustomMapStoreFile {
+    pub records: Vec<CustomMapRecord> = []
+}
+
+priv fn join_parts(a: str, b: str) -> str {
+    let s = a.clone()
+    s.push(b)
+    s
+}
+
+priv fn contains_blocked_term(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    let terms: Vec<str> = [
+        join_parts("sp", "am")
+        join_parts("mal", "ware")
+        join_parts("tro", "jan")
+        join_parts("wo", "rm")
+        join_parts("vi", "rus")
+    ]
+    for i in 0..terms.len() {
+        if low.contains(terms[i]) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn encode_map_string(payload: CustomMapPayload) -> str {
+    let json = std.json.encode(payload)
+    let raw = std.bytes.of_str(json)
+    let encoded = std.enc.base64_str(raw.view_of(), .UrlNoPad)
+    let out = MAP_STRING_PREFIX.clone()
+    out.push(encoded)
+    out
+}
+
+pub fn decode_map_string(s: str) -> Result<CustomMapPayload, str> {
+    let trimmed = s.trim()
+    let body = if trimmed.starts_with(MAP_STRING_PREFIX) {
+        let plen = MAP_STRING_PREFIX.len()
+        trimmed[plen..trimmed.len()]
+    } else {
+        return .Err("Map string must start with GOATMAP1:")
+    }
+    if body.is_empty() {
+        return .Err("Map string payload is empty")
+    }
+    let body_bytes = std.bytes.of_str(body)
+    let url_res: Result<Vec<u8>, std.Malformed> = try {
+        std.enc.base64_decode_vec_with(body_bytes.view_of(), .UrlNoPad, .Lenient)?
+    }
+    let decoded_bytes: Vec<u8> = if url_res is .Ok(ub) {
+        ub
+    } else {
+        let std_res: Result<Vec<u8>, std.Malformed> = try {
+            std.enc.base64_decode_vec_with(body_bytes.view_of(), .Standard, .Lenient)?
+        }
+        if std_res is .Ok(sb) {
+            sb
+        } else {
+            return .Err("Invalid base64 encoding in map string")
+        }
+    }
+    let utf8_res: Result<str, std.Malformed> = try {
+        std.text.from_utf8(decoded_bytes)?
+    }
+    let .Ok(json_text) = utf8_res else {
+        return .Err("Map string payload is not valid UTF-8")
+    }
+    let dec_res: Result<CustomMapPayload, std.json.Bad> = try {
+        std.json.decode<CustomMapPayload>(json_text)?
+    }
+    let .Ok(payload) = dec_res else {
+        return .Err("Map string JSON does not match custom map schema")
+    }
+    .Ok(payload)
+}
+
+pub fn validate_and_build_board(payload: CustomMapPayload, id: str) -> Result<(Board, u64), str> {
+    let name = payload.name.trim()
+    let desc = payload.description.trim()
+    let raw_author = payload.author.trim()
+    let author = if raw_author.is_empty() { "Pilot" } else { raw_author }
+
+    if name.len() < 2 || name.len() > 40 {
+        return .Err("Map name must be between 2 and 40 characters")
+    }
+    if desc.len() > 140 {
+        return .Err("Map description must be 140 characters or fewer")
+    }
+    if author.len() > 24 {
+        return .Err("Map author must be 24 characters or fewer")
+    }
+    if contains_blocked_term(name) || contains_blocked_term(desc) || contains_blocked_term(author) {
+        return .Err("Map text contains a prohibited word")
+    }
+    if payload.width < 8 || payload.width > 14 {
+        return .Err("Map width must be between 8 and 14")
+    }
+    if payload.height < 8 || payload.height > 12 {
+        return .Err("Map height must be between 8 and 12")
+    }
+    if payload.lasers.len() > 24 {
+        return .Err("Maps support at most 24 board lasers")
+    }
+
+    let w = payload.width
+    let h = payload.height
+    let total = w * h
+    let tiles: Vec<Tile> = Vec.with_capacity(total)
+    for y in 0..h {
+        for x in 0..w {
+            tiles.push(Tile {
+                x: x
+                y: y
+                kind: .Floor
+                dir: .N
+                turn: ""
+                walls: 0
+                registers: []
+                param: 0
+            })
+        }
+    }
+
+    let antenna_count: u64 = 0
+    let reboot_count: u64 = 0
+    let spawn_count: u64 = 0
+    let spawn_seen: Vec<bool> = Vec.filled(6, false)
+    let cp_seen: Vec<bool> = Vec.filled(5, false)
+    let cp_count: u64 = 0
+    let max_cp: u64 = 0
+
+    for i in 0..payload.tiles.len() {
+        let dto_opt = payload.tiles.get_view(i)
+        let .Some(dto) = dto_opt else { continue }
+        if dto.x >= w || dto.y >= h {
+            return .Err("Tile coordinates out of bounds")
+        }
+        let .Some(tk) = str_to_tile_kind(dto.kind) else {
+            return .Err("Unknown tile kind in map")
+        }
+        let .Some(td) = str_to_dir_pub(dto.dir) else {
+            return .Err("Unknown tile direction in map")
+        }
+        if dto.turn != "" && dto.turn != "cw" && dto.turn != "ccw" {
+            return .Err("Tile turn must be \"\", \"cw\", or \"ccw\"")
+        }
+        if dto.walls > 15 {
+            return .Err("Tile wall bitmask must be 0..15")
+        }
+
+        match tk {
+            .Antenna => { antenna_count += 1 }
+            .Reboot => { reboot_count += 1 }
+            .Spawn => {
+                if dto.param < 1 || dto.param > 6 {
+                    return .Err("Spawn param must be 1..6")
+                }
+                if spawn_seen[dto.param - 1] {
+                    return .Err("Duplicate spawn index in map")
+                }
+                spawn_seen[dto.param - 1] = true
+                spawn_count += 1
+            }
+            .Checkpoint => {
+                if dto.param < 1 || dto.param > 5 {
+                    return .Err("Checkpoint param must be 1..5")
+                }
+                if cp_seen[dto.param - 1] {
+                    return .Err("Duplicate checkpoint index in map")
+                }
+                cp_seen[dto.param - 1] = true
+                cp_count += 1
+                if dto.param > max_cp {
+                    max_cp = dto.param
+                }
+            }
+            .PushPanel => {
+                if dto.registers.is_empty() {
+                    return .Err("Push panel must specify at least one register (1..5)")
+                }
+                for r in 0..dto.registers.len() {
+                    let reg = dto.registers[r]
+                    if reg < 1 || reg > 5 {
+                        return .Err("Push panel register must be 1..5")
+                    }
+                }
+            }
+            _ => ()
+        }
+
+        let idx = dto.y * w + dto.x
+        tiles[idx] = Tile {
+            x: dto.x
+            y: dto.y
+            kind: tk
+            dir: td
+            turn: dto.turn.clone()
+            walls: dto.walls
+            registers: dto.registers.clone()
+            param: dto.param
+        }
+    }
+
+    if antenna_count != 1 {
+        return .Err("Map must have exactly 1 Priority Antenna")
+    }
+    if reboot_count != 1 {
+        return .Err("Map must have exactly 1 Reboot Pad")
+    }
+    if spawn_count < 2 || spawn_count > 6 {
+        return .Err("Map must have between 2 and 6 Spawn tiles")
+    }
+    if cp_count < 2 || cp_count > 5 {
+        return .Err("Map must have between 2 and 5 Checkpoints")
+    }
+    if max_cp != cp_count {
+        return .Err("Checkpoints must be sequentially numbered 1..N")
+    }
+    for c in 0..cp_count {
+        if !cp_seen[c] {
+            return .Err("Checkpoints must be sequentially numbered 1..N")
+        }
+    }
+
+    let lasers: Vec<BoardLaser> = Vec.with_capacity(payload.lasers.len())
+    for i in 0..payload.lasers.len() {
+        let lv_opt = payload.lasers.get_view(i)
+        let .Some(lv) = lv_opt else { continue }
+        if lv.x >= w || lv.y >= h {
+            return .Err("Board laser coordinates out of bounds")
+        }
+        let .Some(ld) = str_to_dir_pub(lv.dir) else {
+            return .Err("Unknown board laser direction")
+        }
+        if lv.strength < 1 || lv.strength > 3 {
+            return .Err("Board laser strength must be 1..3")
+        }
+        lasers.push(BoardLaser {
+            x: lv.x
+            y: lv.y
+            dir: ld
+            strength: lv.strength
+        })
+    }
+
+    let b = Board {
+        id: id.clone()
+        name: name.clone()
+        difficulty: "Custom"
+        width: w
+        height: h
+        checkpoint_count: cp_count
+        description: desc.clone()
+        tiles: tiles
+        lasers: lasers
+    }
+    .Ok((b, cp_count))
+}
+
+priv fn record_to_payload(r: CustomMapRecord) -> CustomMapPayload {
+    CustomMapPayload {
+        v: 1
+        name: r.name.clone()
+        author: r.author.clone()
+        description: r.description.clone()
+        width: r.width
+        height: r.height
+        tiles: r.tiles.clone()
+        lasers: r.lasers.clone()
+    }
+}
+
+priv fn has_voter(voter_ids: Vec<str>, voter_id: str) -> bool {
+    if voter_id.is_empty() {
+        return false
+    }
+    for i in 0..voter_ids.len() {
+        if voter_ids[i] == voter_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn record_expires_in_hours(last_used_at_sec: i64, now_sec: i64) -> u64 {
+    let elapsed = if now_sec > last_used_at_sec { now_sec - last_used_at_sec } else { 0 }
+    if elapsed >= CUSTOM_MAP_TTL_SEC {
+        return 0
+    }
+    let rem = CUSTOM_MAP_TTL_SEC - elapsed
+    ((rem + 3599) / 3600).to_u64()
+}
+
+priv fn record_to_summary(r: CustomMapRecord, voter_id: str, now_sec: i64) -> CustomMapSummaryView {
+    let payload = record_to_payload(r)
+    let built = validate_and_build_board(payload, r.id)
+    let bv = if built is .Ok(pair) {
+        let (b, _) = pair
+        board_to_view(b)
+    } else {
+        BoardView {
+            id: r.id.clone()
+            name: r.name.clone()
+            difficulty: "Custom"
+            width: r.width
+            height: r.height
+            checkpoint_count: r.checkpoint_count
+            description: r.description.clone()
+            tiles: []
+            lasers: []
+        }
+    }
+    CustomMapSummaryView {
+        id: r.id.clone()
+        name: r.name.clone()
+        author: r.author.clone()
+        description: r.description.clone()
+        difficulty: "Custom"
+        width: r.width
+        height: r.height
+        checkpoint_count: r.checkpoint_count
+        votes: r.votes
+        has_voted: has_voter(r.voter_ids, voter_id)
+        plays: r.plays
+        export_string: r.export_string.clone()
+        expires_in_hours: record_expires_in_hours(r.last_used_at_sec, now_sec)
+        board: bv
+    }
+}
+
+priv fn generate_map_id(mut rng: Rng) -> str {
+    let alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    let len = alphabet.len()
+    let out = "cm_"
+    for _ in 0..8 {
+        let idx = rng.next_range(len)
+        out.push(alphabet[idx..idx + 1])
+    }
+    out
+}
+
+pub struct CustomMapStore {
+    pub maps: std.SecureMap<str, CustomMapRecord>
+    pub data_path: str
+    pub rng: Rng
+}
+
+pub fn CustomMapStore.new_memory(seed: u64, key: std.crypto.SipKey) -> CustomMapStore {
+    CustomMapStore {
+        maps: std.SecureMap.with_key(key)
+        data_path: ""
+        rng: Rng.new(seed)
+    }
+}
+
+pub fn CustomMapStore.load_or_new(data_path: str, seed: u64, key: std.crypto.SipKey) -> CustomMapStore needs { std.sys.Fs } {
+    let store = CustomMapStore.new_memory(seed, key)
+    store.data_path = data_path.clone()
+    if data_path.is_empty() {
+        return store
+    }
+    let exists_ok = std.sys.Fs.exists(data_path) catch {
+        std.sys.IoError { .. } => false
+    }
+    if !exists_ok {
+        return store
+    }
+    let read_res: Result<str, std.sys.IoError> = try {
+        let raw_bytes = std.sys.Fs.read(data_path)?
+        let utf8_res: Result<str, std.Malformed> = try {
+            std.text.from_utf8(raw_bytes)?
+        }
+        let .Ok(decoded_text) = utf8_res else { return store }
+        decoded_text
+    }
+    let .Ok(text) = read_res else { return store }
+    if !text.trim().is_empty() {
+        let dec_res: Result<CustomMapStoreFile, std.json.Bad> = try {
+            std.json.decode<CustomMapStoreFile>(text)?
+        }
+        if dec_res is .Ok(file) {
+            for i in 0..file.records.len() {
+                let rec_opt = file.records.get_cloned(i)
+                if rec_opt is .Some(rec) {
+                    let k = rec.id.clone()
+                    store.maps.insert(move k, move rec)
+                }
+            }
+        }
+    }
+    store
+}
+
+priv fn persist_store(store: CustomMapStore) needs { std.sys.Fs } {
+    if store.data_path.is_empty() {
+        return
+    }
+    let parent_res: Result<str, NotFound> = try {
+        std.path.parent(store.data_path)?
+    }
+    if parent_res is .Ok(parent_dir) {
+        if !parent_dir.is_empty() && parent_dir != "." {
+            let _mk: Result<(), std.sys.IoError> = try {
+                std.sys.Fs.make_dir_all(parent_dir)?
+            }
+        }
+    }
+    let file = CustomMapStoreFile {
+        records: store.maps.values()
+    }
+    let json = std.json.encode(file)
+    let _wr: Result<(), std.sys.IoError> = try {
+        std.sys.write_text(store.data_path, json)?
+    }
+}
+
+pub fn CustomMapStore.prune_expired(mut store: CustomMapStore, now_sec: i64) -> u64 needs { std.sys.Fs } {
+    let before = store.maps.len()
+    store.maps.retain { _k, r =>
+        let elapsed = if now_sec > r.last_used_at_sec { now_sec - r.last_used_at_sec } else { 0 }
+        elapsed <= CUSTOM_MAP_TTL_SEC
+    }
+    let removed = before - store.maps.len()
+    if removed > 0 {
+        persist_store(store)
+    }
+    removed
+}
+
+pub fn CustomMapStore.create_or_import(
+    mut store: CustomMapStore,
+    req: CreateCustomMapReq,
+    now_sec: i64,
+) -> Result<CustomMapSummaryView, str> needs { std.sys.Fs } {
+    let _pruned = store.prune_expired(now_sec)
+    let payload = if !req.export_string.trim().is_empty() {
+        let dec = decode_map_string(req.export_string)
+        let .Ok(p) = dec else {
+            let .Err(msg) = dec else { return .Err("Invalid map string") }
+            return .Err(msg)
+        }
+        p.clone()
+    } else if req.map is .Some(m) {
+        m.clone()
+    } else {
+        return .Err("Provide either export_string or map payload")
+    }
+
+    let id = generate_map_id(mut store.rng)
+    let built = validate_and_build_board(payload, id)
+    let .Ok(pair) = built else {
+        let .Err(msg) = built else { return .Err("Invalid custom map") }
+        return .Err(msg)
+    }
+    let (_, cp_count) = pair
+
+    let clean_author = if payload.author.trim().is_empty() { "Pilot" } else { payload.author.trim() }
+    let clean_payload = CustomMapPayload {
+        v: 1
+        name: payload.name.trim()
+        author: clean_author
+        description: payload.description.trim()
+        width: payload.width
+        height: payload.height
+        tiles: payload.tiles.clone()
+        lasers: payload.lasers.clone()
+    }
+    let export_str = encode_map_string(clean_payload)
+    let rec = CustomMapRecord {
+        id: id.clone()
+        name: clean_payload.name.clone()
+        author: clean_payload.author.clone()
+        description: clean_payload.description.clone()
+        width: clean_payload.width
+        height: clean_payload.height
+        checkpoint_count: cp_count
+        tiles: clean_payload.tiles.clone()
+        lasers: clean_payload.lasers.clone()
+        export_string: export_str
+        votes: 0
+        voter_ids: []
+        plays: 0
+        created_at_sec: now_sec
+        last_used_at_sec: now_sec
+    }
+    let summary = record_to_summary(rec, "", now_sec)
+    store.maps.insert(move id, move rec)
+    persist_store(store)
+    .Ok(summary)
+}
+
+pub fn CustomMapStore.list_maps(
+    mut store: CustomMapStore,
+    query: str,
+    sort: str,
+    voter_id: str,
+    now_sec: i64,
+) -> Vec<CustomMapSummaryView> needs { std.sys.Fs } {
+    let _pruned = store.prune_expired(now_sec)
+    let q_low = std.text.ascii_lower_str(query.trim())
+    let vals = store.maps.values()
+    let filtered: Vec<CustomMapRecord> = []
+    for i in 0..vals.len() {
+        let r_opt = vals.get_cloned(i)
+        let .Some(r) = r_opt else { continue }
+        if !q_low.is_empty() {
+            let n_low = std.text.ascii_lower_str(r.name)
+            let a_low = std.text.ascii_lower_str(r.author)
+            let d_low = std.text.ascii_lower_str(r.description)
+            if !n_low.contains(q_low) && !a_low.contains(q_low) && !d_low.contains(q_low) {
+                continue
+            }
+        }
+        filtered.push(r)
+    }
+
+    let sort_mode = sort.trim()
+    filtered.sort_by { a, b =>
+        if sort_mode == "plays" {
+            if a.plays > b.plays { return .Less }
+            if a.plays < b.plays { return .Greater }
+            if a.votes > b.votes { return .Less }
+            if a.votes < b.votes { return .Greater }
+        } else if sort_mode == "newest" {
+            if a.created_at_sec > b.created_at_sec { return .Less }
+            if a.created_at_sec < b.created_at_sec { return .Greater }
+        } else {
+            if a.votes > b.votes { return .Less }
+            if a.votes < b.votes { return .Greater }
+            if a.plays > b.plays { return .Less }
+            if a.plays < b.plays { return .Greater }
+        }
+        if a.created_at_sec > b.created_at_sec { return .Less }
+        if a.created_at_sec < b.created_at_sec { return .Greater }
+        .Equal
+    }
+
+    let out: Vec<CustomMapSummaryView> = Vec.with_capacity(filtered.len())
+    for i in 0..filtered.len() {
+        let r_opt = filtered.get_view(i)
+        if r_opt is .Some(rv) {
+            out.push(record_to_summary(rv, voter_id, now_sec))
+        }
+    }
+    out
+}
+
+pub fn CustomMapStore.get_summary(
+    mut store: CustomMapStore,
+    id: str,
+    voter_id: str,
+    now_sec: i64,
+) -> Option<CustomMapSummaryView> needs { std.sys.Fs } {
+    let _pruned = store.prune_expired(now_sec)
+    let rv_opt = store.maps.get_view_str(id)
+    if rv_opt is .Some(rv) {
+        return .Some(record_to_summary(rv, voter_id, now_sec))
+    }
+    .None
+}
+
+pub fn CustomMapStore.get_board_and_touch(
+    mut store: CustomMapStore,
+    id: str,
+    now_sec: i64,
+) -> Option<Board> needs { std.sys.Fs } {
+    let _pruned = store.prune_expired(now_sec)
+    let idx_opt = store.maps.index_of_str_opt(id)
+    let .Some(idx) = idx_opt else { return .None }
+    store.maps.with_value_mut(idx) { mut rec =>
+        rec.plays += 1
+        rec.last_used_at_sec = now_sec
+    }
+    persist_store(store)
+    let rv_opt = store.maps.get_view_str(id)
+    let .Some(rv) = rv_opt else { return .None }
+    let payload = record_to_payload(rv)
+    let built = validate_and_build_board(payload, rv.id)
+    if built is .Ok(pair) {
+        let (b, _) = pair
+        return .Some(b)
+    }
+    .None
+}
+
+pub fn CustomMapStore.toggle_vote(
+    mut store: CustomMapStore,
+    id: str,
+    voter_id: str,
+    now_sec: i64,
+) -> Result<VoteMapResponseView, str> needs { std.sys.Fs } {
+    let _pruned = store.prune_expired(now_sec)
+    let vid = voter_id.trim()
+    if vid.is_empty() || vid.len() > 80 {
+        return .Err("Valid voter_id is required")
+    }
+    let idx_opt = store.maps.index_of_str_opt(id)
+    let .Some(idx) = idx_opt else { return .Err("Custom map not found") }
+
+    let out_votes: u64 = 0
+    let out_voted: bool = false
+    store.maps.with_value_mut(idx) { mut rec =>
+        let next_voters: Vec<str> = []
+        let found: bool = false
+        for i in 0..rec.voter_ids.len() {
+            if rec.voter_ids[i] == vid {
+                found = true
+            } else {
+                next_voters.push(rec.voter_ids[i].clone())
+            }
+        }
+        if !found {
+            next_voters.push(vid.clone())
+            out_voted = true
+        } else {
+            out_voted = false
+        }
+        rec.voter_ids = next_voters
+        rec.votes = rec.voter_ids.len()
+        rec.last_used_at_sec = now_sec
+        out_votes = rec.votes
+    }
+    persist_store(store)
+    .Ok(VoteMapResponseView {
+        id: id.clone()
+        votes: out_votes
+        has_voted: out_voted
+    })
+}

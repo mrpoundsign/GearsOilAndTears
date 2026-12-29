@@ -9,9 +9,11 @@ import {
   getAnimationDurations,
   getMandatoryFaultStatus,
   getPlaybackStepDelayMs,
+  getVisibleNarrationEvents,
   nextPlaybackSpeed,
   reconcileRegisterSlots,
   reconcileSelectedCardIds,
+  shouldRevealWinner,
   sortPlayersByTurnOrder,
   toggleHandCardInSlots,
 } from "./rules-helpers";
@@ -348,5 +350,30 @@ describe("rules-helpers", () => {
     expect(reconcileRegisterSlots(r1Purged, r2, [11, null, 13, null, null])).toEqual(
       emptyRegisterSlots(),
     );
+  });
+
+  it("gates winner reveal and narration feed behind active playback progress", () => {
+    const events: StepEventView[] = [
+      { register: 1, sub_step: "card_reveal", actor_id: 1, card_kind: "move1", message: "Nova reveals Move 1", robots: [], beams: [] },
+      { register: 1, sub_step: "card", actor_id: 1, card_kind: "move1", message: "Nova moves 1", robots: [], beams: [] },
+      { register: 1, sub_step: "energy_checkpoint", actor_id: 1, card_kind: "", message: "Nova WINS the arena!", robots: [], beams: [] },
+      { register: 0, sub_step: "cleanup", actor_id: -1, card_kind: "", message: "Cleanup", robots: [], beams: [] },
+    ];
+    const finished = makeGameView({ phase: "finished", last_round_events: events });
+    const playing = makeGameView({ phase: "programming", last_round_events: events });
+
+    expect(shouldRevealWinner(playing, false, 3, 0)).toBe(false);
+    expect(shouldRevealWinner(finished, true, 0, 2)).toBe(false);
+    expect(shouldRevealWinner(finished, true, 0, 0)).toBe(false);
+    expect(shouldRevealWinner(finished, true, 1, 0)).toBe(false);
+    expect(shouldRevealWinner(finished, true, 2, 0)).toBe(true);
+    expect(shouldRevealWinner(finished, true, 3, 0)).toBe(true);
+    expect(shouldRevealWinner(finished, false, 0, 0)).toBe(true);
+
+    expect(getVisibleNarrationEvents(finished, true, 0).map((e) => e.message)).toEqual([
+      "Nova reveals Move 1",
+    ]);
+    expect(getVisibleNarrationEvents(finished, true, 2)).toHaveLength(3);
+    expect(getVisibleNarrationEvents(finished, false, 0)).toHaveLength(4);
   });
 });

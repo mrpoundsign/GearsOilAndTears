@@ -1,4 +1,6 @@
+import { buildPreviewCardFromKind } from "./rules-helpers";
 import { renderTileLegendSvg } from "./svg-board";
+import { renderCardSvg } from "./svg-cards";
 import { FAULT_CARDS_INFO, escapeHtml, type GamePhase, type SubStepKind, type TileKind } from "./types";
 
 export interface RailSubStep {
@@ -406,36 +408,145 @@ export function renderRoundOrderLegendHtml(opts: RoundRailOptions): string {
   </section>`;
 }
 
-export function renderRulesDialogBodyHtml(): string {
-  const legendMarkup = TILE_LEGEND.map(
-    (entry) =>
-      `<div class="legend-item">
-        <div class="legend-swatch">${renderTileLegendSvg(entry.kind, 40)}</div>
-        <div><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.desc)}</span></div>
-      </div>`,
-  ).join("");
+function getLegendIconHtml(id: string, size = 20): string {
+  const step = ROUND_LEGEND_STEPS.find((s) => s.id === id);
+  if (!step) return "";
+  return step.iconSvg.replace(/width="26" height="26"/g, `width="${size}" height="${size}"`);
+}
 
-  const faultMarkup = FAULT_CARDS_INFO.map(
-    (f) =>
-      `<article class="rule-card fault-card">
+function renderKeySystemIcon(kind: "antenna" | "wall_push" | "reboot" | "energy_fault" | "sabotage"): string {
+  switch (kind) {
+    case "antenna":
+      return renderTileLegendSvg("antenna", 24);
+    case "wall_push":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#182230" stroke="#eab308" stroke-width="1.4"/>
+        <rect x="19" y="5" width="4" height="18" rx="1" fill="#eab308"/>
+        <line x1="21" y1="5" x2="21" y2="23" stroke="#0f172a" stroke-width="1" stroke-dasharray="3 3"/>
+        <polygon points="5,11 11,11 11,8 17,14 11,20 11,17 5,17" fill="#7dd3fc"/>
+      </svg>`;
+    case "reboot":
+      return renderTileLegendSvg("reboot", 24);
+    case "energy_fault":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#0d231d" stroke="#10b981" stroke-width="1.4"/>
+        <polygon points="15,5 7,15 13,15 11,23 19,13 13,13" fill="#6ee7b7"/>
+        <circle cx="21" cy="8" r="4.2" fill="#f43f5e" stroke="#090e16" stroke-width="1.2"/>
+        <line x1="19.3" y1="6.3" x2="22.7" y2="9.7" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
+        <line x1="22.7" y1="6.3" x2="19.3" y2="9.7" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
+      </svg>`;
+    case "sabotage":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#230e17" stroke="#f43f5e" stroke-width="1.4"/>
+        <circle cx="14" cy="14" r="7" fill="none" stroke="#fda4af" stroke-width="1.8"/>
+        <circle cx="14" cy="14" r="2.2" fill="#f43f5e"/>
+        <line x1="14" y1="4" x2="14" y2="9" stroke="#fda4af" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="14" y1="19" x2="14" y2="24" stroke="#fda4af" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="4" y1="14" x2="9" y2="14" stroke="#fda4af" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="19" y1="14" x2="24" y2="14" stroke="#fda4af" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>`;
+  }
+}
+
+function renderWallLegendSvg(size = 40): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+    <rect x="0" y="0" width="64" height="64" fill="#162030"/>
+    <rect x="1" y="1" width="62" height="62" fill="none" stroke="#22324a" stroke-width="1"/>
+    <circle cx="6" cy="6" r="1.4" fill="#2c405c"/>
+    <circle cx="58" cy="58" r="1.4" fill="#2c405c"/>
+    <rect x="0" y="0" width="64" height="9" fill="#eab308" stroke="#1e293b" stroke-width="1"/>
+    <line x1="8" y1="0" x2="17" y2="9" stroke="#0f172a" stroke-width="3"/>
+    <line x1="26" y1="0" x2="35" y2="9" stroke="#0f172a" stroke-width="3"/>
+    <line x1="44" y1="0" x2="53" y2="9" stroke="#0f172a" stroke-width="3"/>
+    <rect x="55" y="0" width="9" height="64" fill="#eab308" stroke="#1e293b" stroke-width="1"/>
+    <line x1="55" y1="10" x2="64" y2="19" stroke="#0f172a" stroke-width="3"/>
+    <line x1="55" y1="28" x2="64" y2="37" stroke="#0f172a" stroke-width="3"/>
+    <line x1="55" y1="46" x2="64" y2="55" stroke="#0f172a" stroke-width="3"/>
+  </svg>`;
+}
+
+function renderBoardLaserLegendSvg(size = 40): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+    <rect x="0" y="0" width="64" height="64" fill="#162030"/>
+    <rect x="1" y="1" width="62" height="62" fill="none" stroke="#22324a" stroke-width="1"/>
+    <rect x="0" y="19" width="12" height="26" rx="2" fill="#450a0a" stroke="#ef4444" stroke-width="2"/>
+    <polygon points="12,27 22,32 12,37" fill="#ef4444"/>
+    <line x1="21" y1="32" x2="61" y2="32" stroke="#ef4444" stroke-width="8" stroke-linecap="round" opacity="0.45"/>
+    <line x1="21" y1="32" x2="61" y2="32" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+    <line x1="21" y1="32" x2="61" y2="32" stroke="#fef2f2" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="5" cy="28" r="2.2" fill="#fca5a5"/>
+    <circle cx="5" cy="36" r="2.2" fill="#fca5a5"/>
+  </svg>`;
+}
+
+function renderSubStepIcons(railId: string): string {
+  switch (railId) {
+    case "priority":
+      return getLegendIconHtml("priority", 20);
+    case "card":
+      return getLegendIconHtml("card", 20);
+    case "conveyor":
+      return `${getLegendIconHtml("express_conveyor", 20)}${getLegendIconHtml("all_conveyor", 20)}`;
+    case "push_panel":
+      return getLegendIconHtml("push_panel", 20);
+    case "gear":
+      return getLegendIconHtml("gear", 20);
+    case "laser":
+      return `${getLegendIconHtml("board_laser", 20)}${getLegendIconHtml("robot_laser", 20)}`;
+    case "energy_checkpoint":
+      return getLegendIconHtml("energy_checkpoint", 20);
+    default:
+      return "";
+  }
+}
+
+export function renderRulesDialogBodyHtml(): string {
+  const legendMarkup = [
+    ...TILE_LEGEND.map(
+      (entry) =>
+        `<div class="legend-item">
+          <div class="legend-swatch">${renderTileLegendSvg(entry.kind, 40)}</div>
+          <div><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.desc)}</span></div>
+        </div>`,
+    ),
+    `<div class="legend-item">
+      <div class="legend-swatch">${renderWallLegendSvg(40)}</div>
+      <div><strong>Wall</strong><span>Blocks movement, pushing, and laser beams on either tile edge.</span></div>
+    </div>`,
+    `<div class="legend-item">
+      <div class="legend-swatch">${renderBoardLaserLegendSvg(40)}</div>
+      <div><strong>Board Laser</strong><span>Wall emitter fires across the lane in sub-step 2.6a (deals Faults).</span></div>
+    </div>`,
+  ].join("");
+
+  const faultMarkup = FAULT_CARDS_INFO.map((f, idx) => {
+    const previewCard = buildPreviewCardFromKind(f.kind, 9000 + idx);
+    const thumbSvg = previewCard
+      ? renderCardSvg(previewCard, { compact: true, hidePriority: true })
+      : "";
+    return `<article class="rule-card fault-card rules-fault-card">
+      <div class="rules-fault-thumb">${thumbSvg}</div>
+      <div class="rules-fault-copy">
         <h4>${escapeHtml(f.name)}</h4>
         <p>${escapeHtml(f.description)}</p>
-      </article>`,
-  ).join("");
+      </div>
+    </article>`;
+  }).join("");
 
   const subStepList = ACTIVATION_SUB_STEPS.map(
-    (s) => `<li><strong>${escapeHtml(s.code)} ${escapeHtml(s.label)}:</strong> ${escapeHtml(s.description)}</li>`,
+    (s) =>
+      `<li class="rules-step-row"><span class="rules-step-icon">${renderSubStepIcons(s.id)}</span><span><strong>${escapeHtml(s.code)} ${escapeHtml(s.label)}:</strong> ${escapeHtml(s.description)}</span></li>`,
   ).join("");
 
   return [
     `<section class="rules-section">
       <h3>Round Order Progression</h3>
       <ol class="rules-steps">
-        <li><strong>Phase 1 — Programming:</strong> Draw up to 9 cards from your personal deck (reshuffling your discard pile when empty). Slot 5 cards into Registers R1–R5 and click <em>Lock Program</em>. Optional Energy actions may be used before locking.</li>
+        <li class="rules-step-row"><span class="rules-step-icon">${getLegendIconHtml("programming", 20)}</span><span><strong>Phase 1 — Programming:</strong> Draw up to 9 cards from your personal deck (reshuffling your discard pile when empty). Slot 5 cards into Registers R1–R5 and click <em>Lock Program</em>. Optional Energy actions may be used before locking.</span></li>
         <li><strong>Phase 2 — Activation (Repeat for Registers R1 through R5):</strong>
-          <ol class="rules-steps">${subStepList}</ol>
+          <ol class="rules-steps rules-substeps">${subStepList}</ol>
         </li>
-        <li><strong>Phase 3 — Cleanup:</strong> Discard executed registers and unplayed hand cards, clear Reboot status, increment the round counter, and deal fresh hands for the next round.</li>
+        <li class="rules-step-row"><span class="rules-step-icon">${getLegendIconHtml("cleanup", 20)}</span><span><strong>Phase 3 — Cleanup:</strong> Discard executed registers and unplayed hand cards, clear Reboot status, increment the round counter, and deal fresh hands for the next round.</span></li>
       </ol>
     </section>`,
 
@@ -443,23 +554,23 @@ export function renderRulesDialogBodyHtml(): string {
       <h3>Key Systems &amp; Tie-Breakers</h3>
       <div class="rules-grid">
         <article class="rule-card">
-          <h4>Priority Antenna &amp; Move Order</h4>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("antenna")}</span>Priority Antenna &amp; Move Order</h4>
           <p>Robots closer to the Priority Antenna (Manhattan distance) act first. Exact ties break clockwise from its facing. Numbered badges (<strong>#1</strong> gold, #2, #3…) show exact move order on the board and pilot cards.</p>
         </article>
         <article class="rule-card">
-          <h4>Walls &amp; Chain Pushing</h4>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("wall_push")}</span>Walls &amp; Chain Pushing</h4>
           <p>Moving into a wall on either the exit edge or entry edge blocks movement. Moving into another robot pushes it 1 tile forward if the path behind it is clear of walls.</p>
         </article>
         <article class="rule-card">
-          <h4>Reboot Rules</h4>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("reboot")}</span>Reboot Rules</h4>
           <p>Entering a pit, leaving the board, or resolving a Reboot Fault immediately moves your robot to the Reboot Pad (pushing any occupant), faces the pad direction, clears remaining registers this round, and draws 2 Fault cards from the Fault Supply.</p>
         </article>
         <article class="rule-card">
-          <h4>Mandatory Faults &amp; Energy</h4>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("energy_fault")}</span>Mandatory Faults &amp; Energy</h4>
           <p>Any Fault cards in your hand <strong>must be slotted</strong> into your 5 registers (up to 5). Use <strong>Purge Fault (1E)</strong> to return any Fault card to the Fault Supply before locking, or <strong>Overclock Draw (2E)</strong> for 1 extra card.</p>
         </article>
         <article class="rule-card">
-          <h4>Sabotage Mode (Optional)</h4>
+          <h4 class="rules-card-head"><span class="rules-card-icon">${renderKeySystemIcon("sabotage")}</span>Sabotage Mode (Optional)</h4>
           <p>When enabled in the lobby, spend Energy during Programming to inject Fault cards directly into an opponent's discard pile: <strong>Short Circuit (2E)</strong>, <strong>Feedback Loop (2E)</strong>, or <strong>Reboot Fault (3E)</strong>.</p>
         </article>
       </div>

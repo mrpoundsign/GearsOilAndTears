@@ -55,6 +55,14 @@ GOAT supports a shared Big Screen / Stream display paired with private Phone / S
   - `/?stream=CODE` or `/stream?code=CODE` — Open a room directly in Big Screen spectator mode.
   - `/?stream=CODE&obs=1` — Clean OBS Browser Source layout hiding leave/navigation chrome while keeping the join code, Round Order Rail, SVG board, lock-in status, and live feed.
 
+## Interactive Tutorial & Custom Maps
+
+- **Interactive Tutorial**: Open the 5-step pure-SVG visual tutorial from the header or Home page covering checkpoints, 5-register programming, Factory Round Order, Faults & jammed Short Circuits, and play modes.
+- **Custom Maps & Visual Editor (`/maps`)**: Design, validate, vote on, search, sort, and play community arenas:
+  - Portable **`GOATMAP1:`** export/import strings (URL-safe base64 JSON).
+  - Upvoting, play counts, and case-insensitive search across name, author, and description.
+  - Community maps are retained automatically and expire after **5 days without activity** (votes or plays refresh the TTL).
+
 ## Sound Effects & Licenses
 
 GOAT bundles 14 compact **Ogg Vorbis** (`.ogg`, `151.0 KB` total) sound effects sourced from **Kenney** packs under **CC0 1.0 Universal** (Public Domain). All arena, robot, card, and QR graphics are original procedural SVGs.

@@ -249,6 +249,43 @@ export function getMandatoryFaultStatus(
   return { required, slotted, missing };
 }
 
+export function shouldRevealWinner(
+  game: ClientGameView,
+  playbackActive: boolean,
+  playbackIndex: number,
+  playbackCountdownSec: number,
+): boolean {
+  if (game.phase !== "finished") return false;
+  if (playbackCountdownSec > 0) return false;
+  if (!playbackActive || game.last_round_events.length === 0) return true;
+  let winIdx = -1;
+  for (let i = 0; i < game.last_round_events.length; i++) {
+    const ev = game.last_round_events[i];
+    if (
+      (ev.sub_step === "energy_checkpoint" && ev.message.toUpperCase().includes("WINS")) ||
+      ev.sub_step === "cleanup"
+    ) {
+      winIdx = i;
+      break;
+    }
+  }
+  if (winIdx < 0) {
+    return playbackIndex >= game.last_round_events.length - 1;
+  }
+  return playbackIndex >= winIdx;
+}
+
+export function getVisibleNarrationEvents(
+  game: ClientGameView,
+  playbackActive: boolean,
+  playbackIndex: number,
+): StepEventView[] {
+  if (!playbackActive) return game.last_round_events;
+  if (game.last_round_events.length === 0) return [];
+  const end = Math.max(0, Math.min(game.last_round_events.length, playbackIndex + 1));
+  return game.last_round_events.slice(0, end);
+}
+
 export function formatTurnOrderText(turnOrder: number | undefined): string {
   if (!turnOrder || turnOrder <= 0) return "—";
   return turnOrder === 1 ? "#1 FIRST" : `#${turnOrder}`;

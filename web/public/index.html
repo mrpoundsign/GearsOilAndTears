@@ -49,6 +49,9 @@
             </svg>
           </button>
         </div>
+        <button type="button" class="btn btn-ghost" id="btn-open-tutorial">
+          Tutorial
+        </button>
         <button type="button" class="btn btn-ghost" id="btn-open-rules">
           Round Order &amp; Rules
         </button>
@@ -75,6 +78,26 @@
     <div id="toast-banner" class="toast-banner" role="status" aria-live="polite" hidden></div>
 
     <main id="app-root" class="app-main"></main>
+
+    <dialog id="tutorial-dialog" closedby="any" aria-labelledby="tutorial-title">
+      <div class="dialog-frame">
+        <header class="dialog-header">
+          <div>
+            <p class="dialog-eyebrow">Quick Start Guide</p>
+            <h2 id="tutorial-title">How to Play GOAT</h2>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close tutorial dialog">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                <line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+            </button>
+          </form>
+        </header>
+        <div class="dialog-body" id="tutorial-dialog-body"></div>
+      </div>
+    </dialog>
 
     <dialog id="rules-dialog" closedby="any" aria-labelledby="rules-title">
       <div class="dialog-frame">

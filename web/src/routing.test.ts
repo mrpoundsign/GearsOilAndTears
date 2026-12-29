@@ -27,6 +27,12 @@ describe("routing", () => {
       streamCode: "",
       obs: false,
     });
+    expect(parseLandingRoute("/maps", "")).toEqual({
+      page: "maps",
+      joinCode: "",
+      streamCode: "",
+      obs: false,
+    });
   });
 
   it("handles join and stream query parameters case-insensitively", () => {
@@ -69,5 +75,6 @@ describe("routing", () => {
     expect(landingPathForPage("start")).toBe("/start");
     expect(landingPathForPage("join")).toBe("/join");
     expect(landingPathForPage("stream")).toBe("/stream");
+    expect(landingPathForPage("maps")).toBe("/maps");
   });
 });

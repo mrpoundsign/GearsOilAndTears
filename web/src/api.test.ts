@@ -130,4 +130,34 @@ describe("ArenaApiClient", () => {
     });
     await expect(api.getHealth()).rejects.toBeInstanceOf(ApiError);
   });
+
+  it("supports leaveGame and custom map CRUD/vote endpoints", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: "K7M4P", phase: "abandoned" }))
+      .mockResolvedValueOnce(jsonResponse({ maps: [] }))
+      .mockResolvedValueOnce(jsonResponse({ id: "m1", name: "Test" }, 201))
+      .mockResolvedValueOnce(jsonResponse({ id: "m1", name: "Test" }))
+      .mockResolvedValueOnce(jsonResponse({ id: "m1", votes: 1, has_voted: true }));
+    const api = new ArenaApiClient({ fetchImpl });
+
+    await api.leaveGame("k7m4p", "tok_host");
+    await api.listCustomMaps("factory", "plays", "voter_1");
+    await api.createCustomMap("GOATMAP1:abc");
+    await api.getCustomMap("m1");
+    await api.voteCustomMap("m1", "voter_1");
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe("/api/games/K7M4P/leave");
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({ token: "tok_host" });
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe("/api/custom-maps?q=factory&sort=plays&voter_id=voter_1");
+    expect(fetchImpl.mock.calls[2]?.[0]).toBe("/api/custom-maps");
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]?.[1]?.body))).toEqual({
+      export_string: "GOATMAP1:abc",
+    });
+    expect(fetchImpl.mock.calls[3]?.[0]).toBe("/api/custom-maps/m1");
+    expect(fetchImpl.mock.calls[4]?.[0]).toBe("/api/custom-maps/m1/vote");
+    expect(JSON.parse(String(fetchImpl.mock.calls[4]?.[1]?.body))).toEqual({
+      voter_id: "voter_1",
+    });
+  });
 });

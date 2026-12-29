@@ -182,6 +182,9 @@ pub struct GameRoom {
     pub sabotage_enabled: bool = false
     pub last_notice: str = ""
     pub stream_delay_sec: u64 = 0
+    pub custom_board: Option<Board> = .None
+    pub host_last_seen_sec: i64 = 0
+    pub abandoned_reason: str = ""
 }
 
 // ============================================================
@@ -329,6 +332,7 @@ pub struct ClientGameView {
     pub last_locked_program: Vec<CardView> = []
     pub jammed_registers: Vec<JammedRegisterView> = []
     pub stream_delay_sec: u64 = 0
+    pub abandoned_reason: str = ""
 }
 
 @derive(std.Json)
@@ -414,4 +418,97 @@ pub struct OptionsReq {
 @derive(std.Json)
 pub struct RematchReq {
     pub token: str
+}
+
+@derive(std.Json)
+pub struct LeaveReq {
+    pub token: str
+}
+
+// ============================================================
+// Custom Maps DTOs
+// ============================================================
+
+@derive(std.Json)
+pub struct CustomMapTileDto {
+    pub x: u64
+    pub y: u64
+    pub kind: str
+    pub dir: str = "N"
+    pub turn: str = ""
+    pub walls: u64 = 0
+    pub registers: Vec<u64> = []
+    pub param: u64 = 0
+}
+
+@derive(std.Json)
+pub struct CustomMapPayload {
+    pub v: u64 = 1
+    pub name: str
+    pub author: str = "Pilot"
+    pub description: str = ""
+    pub width: u64
+    pub height: u64
+    pub tiles: Vec<CustomMapTileDto>
+    pub lasers: Vec<BoardLaserView>
+}
+
+@derive(std.Json)
+pub struct CustomMapRecord {
+    pub id: str
+    pub name: str
+    pub author: str
+    pub description: str
+    pub width: u64
+    pub height: u64
+    pub checkpoint_count: u64
+    pub tiles: Vec<CustomMapTileDto>
+    pub lasers: Vec<BoardLaserView>
+    pub export_string: str
+    pub votes: u64 = 0
+    pub voter_ids: Vec<str> = []
+    pub plays: u64 = 0
+    pub created_at_sec: i64 = 0
+    pub last_used_at_sec: i64 = 0
+}
+
+@derive(std.Json)
+pub struct CustomMapSummaryView {
+    pub id: str
+    pub name: str
+    pub author: str
+    pub description: str
+    pub difficulty: str = "Custom"
+    pub width: u64
+    pub height: u64
+    pub checkpoint_count: u64
+    pub votes: u64
+    pub has_voted: bool
+    pub plays: u64
+    pub export_string: str
+    pub expires_in_hours: u64
+    pub board: BoardView
+}
+
+@derive(std.Json)
+pub struct CreateCustomMapReq {
+    pub export_string: str = ""
+    pub map: Option<CustomMapPayload> = .None
+}
+
+@derive(std.Json)
+pub struct VoteMapReq {
+    pub voter_id: str
+}
+
+@derive(std.Json)
+pub struct CustomMapsResponseView {
+    pub maps: Vec<CustomMapSummaryView>
+}
+
+@derive(std.Json)
+pub struct VoteMapResponseView {
+    pub id: str
+    pub votes: u64
+    pub has_voted: bool
 }

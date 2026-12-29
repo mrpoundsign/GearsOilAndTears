@@ -228,6 +228,30 @@ priv fn shuffle_spawns(mut spawns: Vec<(u64, u64, Dir)>, mut rng: Rng) {
     }
 }
 
+pub const HOST_ABANDON_TIMEOUT_SEC: i64 = 45
+
+priv fn now_unix_sec() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+priv fn touch_host(mut room: GameRoom, now_sec: i64) {
+    if now_sec > 0 {
+        room.host_last_seen_sec = now_sec
+    }
+}
+
+priv fn check_host_abandonment(mut room: GameRoom, now_sec: i64) {
+    if (room.phase == "lobby" || room.phase == "programming")
+        && room.host_last_seen_sec > 0
+        && now_sec >= room.host_last_seen_sec
+        && (now_sec - room.host_last_seen_sec) > HOST_ABANDON_TIMEOUT_SEC
+    {
+        room.phase = "abandoned"
+        room.abandoned_reason = "The host / Big Screen disconnected."
+        room.version += 1
+    }
+}
+
 priv fn clamp_stream_delay(sec: u64) -> u64 {
     if sec > 10 { 10 } else { sec }
 }
@@ -567,7 +591,7 @@ priv fn authorize_host(room: GameRoom, token: str, not_host_msg: str) -> Result<
 }
 
 priv fn build_client_view(room: GameRoom, self_id: i64, is_display_host: bool) -> ClientGameView {
-    let board_opt = get_board(room.board_id)
+    let board_opt = room_board(room)
     let board_view = match board_opt {
         .Some(b) => board_to_view(b)
         .None => match get_board("assembly_line") {
@@ -666,6 +690,7 @@ priv fn build_client_view(room: GameRoom, self_id: i64, is_display_host: bool) -
         fault_supply_count: room.fault_deck.len()
         last_notice: room.last_notice.clone()
         stream_delay_sec: room.stream_delay_sec
+        abandoned_reason: room.abandoned_reason.clone()
     }
 }
 
@@ -673,14 +698,15 @@ priv fn build_client_view(room: GameRoom, self_id: i64, is_display_host: bool) -
 // Public RoomStore operations
 // ============================================================
 
-pub fn create_room_with_config(
+pub fn create_room_with_board(
     mut store: RoomStore,
     host_name: str,
     board_id: str,
+    custom_board: Option<Board>,
     mode: str,
     sabotage_enabled: bool,
     stream_delay_sec: u64,
-) -> Result<JoinResponseView, RoomError> {
+) -> Result<JoinResponseView, RoomError> needs { std.sys.Clock } {
     let clamped_delay = clamp_stream_delay(stream_delay_sec)
     let norm_mode = mode.trim()
     if norm_mode.len() == 0 {
@@ -693,9 +719,11 @@ pub fn create_room_with_config(
     if chosen_board.len() == 0 {
         chosen_board = "assembly_line"
     }
-    if get_board(chosen_board) is .None {
+    if custom_board is .None && get_board(chosen_board) is .None {
         return .Err(.BadRequest("unknown board_id"))
     }
+    let now_sec = now_unix_sec()
+    let init_seen: i64 = if now_sec > 0 { now_sec } else { 0 }
 
     if norm_mode == "stream" {
         let code = generate_join_code(mut store.rng)
@@ -727,6 +755,8 @@ pub fn create_room_with_config(
             display_token: disp_token.clone()
             sabotage_enabled: sabotage_enabled
             stream_delay_sec: clamped_delay
+            custom_board: custom_board.clone()
+            host_last_seen_sec: init_seen
         }
         let view = build_client_view(room, -1, true)
         store.rooms.insert(code.clone(), move room)
@@ -777,6 +807,8 @@ pub fn create_room_with_config(
         display_token: ""
         sabotage_enabled: sabotage_enabled
         stream_delay_sec: clamped_delay
+        custom_board: custom_board.clone()
+        host_last_seen_sec: init_seen
     }
 
     let view = build_client_view(room, 1, false)
@@ -791,22 +823,33 @@ pub fn create_room_with_config(
     })
 }
 
+pub fn create_room_with_config(
+    mut store: RoomStore,
+    host_name: str,
+    board_id: str,
+    mode: str,
+    sabotage_enabled: bool,
+    stream_delay_sec: u64,
+) -> Result<JoinResponseView, RoomError> needs { std.sys.Clock } {
+    create_room_with_board(mut store, host_name, board_id, .None, mode, sabotage_enabled, stream_delay_sec)
+}
+
 pub fn create_room_with_options(
     mut store: RoomStore,
     host_name: str,
     board_id: str,
     mode: str,
     sabotage_enabled: bool,
-) -> Result<JoinResponseView, RoomError> {
-    create_room_with_config(mut store, host_name, board_id, mode, sabotage_enabled, 0)
+) -> Result<JoinResponseView, RoomError> needs { std.sys.Clock } {
+    create_room_with_board(mut store, host_name, board_id, .None, mode, sabotage_enabled, 0)
 }
 
-pub fn create_room_with_mode(mut store: RoomStore, host_name: str, board_id: str, mode: str) -> Result<JoinResponseView, RoomError> {
-    create_room_with_config(mut store, host_name, board_id, mode, false, 0)
+pub fn create_room_with_mode(mut store: RoomStore, host_name: str, board_id: str, mode: str) -> Result<JoinResponseView, RoomError> needs { std.sys.Clock } {
+    create_room_with_board(mut store, host_name, board_id, .None, mode, false, 0)
 }
 
-pub fn create_room(mut store: RoomStore, host_name: str, board_id: str) -> Result<JoinResponseView, RoomError> {
-    create_room_with_config(mut store, host_name, board_id, "standard", false, 0)
+pub fn create_room(mut store: RoomStore, host_name: str, board_id: str) -> Result<JoinResponseView, RoomError> needs { std.sys.Clock } {
+    create_room_with_board(mut store, host_name, board_id, .None, "standard", false, 0)
 }
 
 pub fn set_options_with_delay(
@@ -815,11 +858,12 @@ pub fn set_options_with_delay(
     token: str,
     sabotage_enabled: bool,
     stream_delay_sec: u64,
-) -> Result<ClientGameView, RoomError> {
+) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
     let result: Result<ClientGameView, RoomError> = match authorize_host(room, token, "only the host can change room options") {
         .Err(e) => .Err(e)
         .Ok(auth) => {
@@ -830,6 +874,9 @@ pub fn set_options_with_delay(
                     room.sabotage_enabled = sabotage_enabled
                 }
                 room.stream_delay_sec = clamp_stream_delay(stream_delay_sec)
+                if room.phase != "abandoned" {
+                    touch_host(mut room, now_sec)
+                }
                 room.version += 1
                 .Ok(build_client_view(room, auth.0, auth.1))
             }
@@ -878,11 +925,12 @@ pub fn join_room(mut store: RoomStore, code: str, player_name: str) -> Result<Jo
     result
 }
 
-pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> Result<ClientGameView, RoomError> {
+pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
     let result: Result<ClientGameView, RoomError> = match authorize_host(room, token, "only the host can manage bots") {
         .Err(e) => .Err(e)
         .Ok(auth) => {
@@ -897,6 +945,7 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
                     let color = next_free_color(room)
                     let bot = new_bot_player(bid, bot_name_for_slot(color), color)
                     room.players.push(move bot)
+                    touch_host(mut room, now_sec)
                     room.version += 1
                     .Ok(build_client_view(room, auth.0, auth.1))
                 }
@@ -911,6 +960,7 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
                     .None => .Err(.Conflict("no bots to remove"))
                     .Some(ri) => {
                         let _ = room.players.try_remove(ri)
+                        touch_host(mut room, now_sec)
                         room.version += 1
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
@@ -924,11 +974,18 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
     result
 }
 
-pub fn set_board(mut store: RoomStore, code: str, token: str, board_id: str) -> Result<ClientGameView, RoomError> {
+pub fn set_board_with_custom(
+    mut store: RoomStore,
+    code: str,
+    token: str,
+    board_id: str,
+    custom_board: Option<Board>,
+) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
     let result: Result<ClientGameView, RoomError> = match authorize_host(room, token, "only the host can change the board") {
         .Err(e) => .Err(e)
         .Ok(auth) => {
@@ -936,10 +993,12 @@ pub fn set_board(mut store: RoomStore, code: str, token: str, board_id: str) -> 
                 .Err(.Conflict("board can only be changed in the lobby"))
             } else {
                 let target = board_id.trim()
-                if get_board(target) is .None {
+                if custom_board is .None && get_board(target) is .None {
                     .Err(.BadRequest("unknown board_id"))
                 } else {
                     room.board_id = target
+                    room.custom_board = custom_board.clone()
+                    touch_host(mut room, now_sec)
                     room.version += 1
                     .Ok(build_client_view(room, auth.0, auth.1))
                 }
@@ -950,11 +1009,16 @@ pub fn set_board(mut store: RoomStore, code: str, token: str, board_id: str) -> 
     result
 }
 
-pub fn start_game(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> {
+pub fn set_board(mut store: RoomStore, code: str, token: str, board_id: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
+    set_board_with_custom(mut store, code, token, board_id, .None)
+}
+
+pub fn start_game(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
     let result: Result<ClientGameView, RoomError> = match authorize_host(room, token, "only the host can start the game") {
         .Err(e) => .Err(e)
         .Ok(auth) => {
@@ -963,10 +1027,11 @@ pub fn start_game(mut store: RoomStore, code: str, token: str) -> Result<ClientG
             } else if room.players.len() < 2 {
                 .Err(.Conflict("need at least 2 players to start"))
             } else {
-                match get_board(room.board_id) {
+                match room_board(room) {
                     .None => .Err(.BadRequest("unknown board_id"))
                     .Some(board) => {
                         init_match_state(mut room, board)
+                        touch_host(mut room, now_sec)
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
                 }
@@ -977,11 +1042,13 @@ pub fn start_game(mut store: RoomStore, code: str, token: str) -> Result<ClientG
     result
 }
 
-pub fn submit_program(mut store: RoomStore, code: str, token: str, card_ids: Vec<u64>) -> Result<ClientGameView, RoomError> {
+pub fn submit_program(mut store: RoomStore, code: str, token: str, card_ids: Vec<u64>) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
+    check_host_abandonment(mut room, now_sec)
     let result: Result<ClientGameView, RoomError> = match room_find_player_idx_by_token(room, token) {
         .None => .Err(.Forbidden("invalid player token"))
         .Some(idx) => {
@@ -1025,11 +1092,13 @@ pub fn submit_program(mut store: RoomStore, code: str, token: str, card_ids: Vec
     result
 }
 
-pub fn spend_energy(mut store: RoomStore, code: str, token: str, action: str, card_id: u64, target_id: u64) -> Result<ClientGameView, RoomError> {
+pub fn spend_energy(mut store: RoomStore, code: str, token: str, action: str, card_id: u64, target_id: u64) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
+    check_host_abandonment(mut room, now_sec)
     let result: Result<ClientGameView, RoomError> = match room_find_player_idx_by_token(room, token) {
         .None => .Err(.Forbidden("invalid player token"))
         .Some(idx) => {
@@ -1060,11 +1129,12 @@ pub fn spend_energy(mut store: RoomStore, code: str, token: str, action: str, ca
     result
 }
 
-pub fn rematch(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> {
+pub fn rematch(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
+    let now_sec = now_unix_sec()
     let result: Result<ClientGameView, RoomError> = match authorize_host(room, token, "only the host can start a rematch") {
         .Err(e) => .Err(e)
         .Ok(auth) => {
@@ -1073,10 +1143,11 @@ pub fn rematch(mut store: RoomStore, code: str, token: str) -> Result<ClientGame
             } else if room.players.len() < 2 {
                 .Err(.Conflict("need at least 2 players to rematch"))
             } else {
-                match get_board(room.board_id) {
+                match room_board(room) {
                     .None => .Err(.BadRequest("unknown board_id"))
                     .Some(board) => {
                         init_match_state(mut room, board)
+                        touch_host(mut room, now_sec)
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
                 }
@@ -1087,31 +1158,115 @@ pub fn rematch(mut store: RoomStore, code: str, token: str) -> Result<ClientGame
     result
 }
 
-pub fn get_spectator_view(store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> {
+pub fn leave_room(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> {
     let norm = normalize_code(code)
-    let .Some(room) = store.rooms.get_view_str(norm) else {
+    let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
-    let is_disp = is_display_host_token(room, token)
-    .Ok(build_client_view(room, -1, is_disp))
+    let result: Result<ClientGameView, RoomError> = if is_display_host_token(room, token) {
+        if room.phase != "abandoned" {
+            room.phase = "abandoned"
+            room.abandoned_reason = "The Big Screen host ended the match."
+            room.version += 1
+        }
+        .Ok(build_client_view(room, -1, true))
+    } else {
+        match room_find_player_idx_by_token(room, token) {
+            .None => .Err(.Forbidden("invalid player token"))
+            .Some(idx) => {
+                let pid = room.players[idx].id
+                let pname = room.players[idx].name.clone()
+                if room.host_id != 0 && pid == room.host_id {
+                    if room.phase != "abandoned" {
+                        room.phase = "abandoned"
+                        room.abandoned_reason = "${pname} (VIP host) left the arena."
+                        room.version += 1
+                    }
+                    .Ok(build_client_view(room, pid.to_i64(), false))
+                } else if room.phase == "lobby" {
+                    let _ = room.players.try_remove(idx)
+                    room.version += 1
+                    .Ok(build_client_view(room, -1, false))
+                } else if room.phase == "programming" {
+                    room.players[idx].is_bot = true
+                    if !room.players[idx].name.ends_with(" (Bot)") {
+                        let renamed = room.players[idx].name.clone()
+                        renamed.push(" (Bot)")
+                        room.players[idx].name = move renamed
+                    }
+                    if all_humans_locked(room) {
+                        for b in 0..room.players.len() {
+                            if room.players[b].is_bot && !room.players[b].locked {
+                                let bid = room.players[b].id
+                                lock_bot_program(mut room, b, bid)
+                            }
+                        }
+                        execute_round(mut room)
+                    }
+                    room.version += 1
+                    .Ok(build_client_view(room, pid.to_i64(), false))
+                } else {
+                    .Ok(build_client_view(room, pid.to_i64(), false))
+                }
+            }
+        }
+    }
+    store.rooms.insert(norm, move room)
+    result
 }
 
-pub fn get_client_view(store: RoomStore, code: str, player_id: u64, token: str) -> Result<ClientGameView, RoomError> {
+pub fn get_spectator_view(mut store: RoomStore, code: str, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
-    let .Some(room) = store.rooms.get_view_str(norm) else {
+    let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
     }
-    if is_display_host_token(room, token) {
-        return .Ok(build_client_view(room, -1, true))
+    let now_sec = now_unix_sec()
+    let is_disp = is_display_host_token(room, token)
+    if is_disp {
+        if room.phase != "abandoned" {
+            touch_host(mut room, now_sec)
+        }
+    } else {
+        check_host_abandonment(mut room, now_sec)
     }
-    let .Some(idx) = room_find_player_idx(room, player_id) else {
-        return .Err(.Forbidden("invalid player credentials"))
+    let view = build_client_view(room, -1, is_disp)
+    store.rooms.insert(norm, move room)
+    .Ok(move view)
+}
+
+pub fn get_client_view(mut store: RoomStore, code: str, player_id: u64, token: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
+    let norm = normalize_code(code)
+    let .Some(room) = store.rooms.remove(norm.clone()) else {
+        return .Err(.NotFound("room not found"))
     }
-    let .Some(p) = room.players.get_view(idx) else {
-        return .Err(.Forbidden("invalid player credentials"))
+    let now_sec = now_unix_sec()
+    let result: Result<ClientGameView, RoomError> = if is_display_host_token(room, token) {
+        if room.phase != "abandoned" {
+            touch_host(mut room, now_sec)
+        }
+        .Ok(build_client_view(room, -1, true))
+    } else {
+        match room_find_player_idx(room, player_id) {
+            .None => .Err(.Forbidden("invalid player credentials"))
+            .Some(idx) => {
+                let is_bot = room.players[idx].is_bot
+                let tok_ok = token_matches(room.players[idx].token, token.trim())
+                if is_bot || !tok_ok {
+                    .Err(.Forbidden("invalid player credentials"))
+                } else {
+                    let is_host = room.host_id != 0 && room.players[idx].id == room.host_id
+                    if is_host {
+                        if room.phase != "abandoned" {
+                            touch_host(mut room, now_sec)
+                        }
+                    } else {
+                        check_host_abandonment(mut room, now_sec)
+                    }
+                    .Ok(build_client_view(room, player_id.to_i64(), false))
+                }
+            }
+        }
     }
-    if p.is_bot || !token_matches(p.token, token.trim()) {
-        return .Err(.Forbidden("invalid player credentials"))
-    }
-    .Ok(build_client_view(room, player_id.to_i64(), false))
+    store.rooms.insert(norm, move room)
+    result
 }

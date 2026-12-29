@@ -908,3 +908,60 @@ test "consecutive glitch draws collapse into single Glitch - Action reveal" {
     assert(r2.players[0].robot.x == 3 && r2.players[0].robot.y == 7)
     assert(r2.players[0].faults_count == 0) // Both Glitches returned to supply!
 }
+
+test "engine uses room.custom_board via room_board" {
+    let tiles: Vec<Tile> = []
+    for y in 0..8 {
+        for x in 0..8 {
+            tiles.push(Tile {
+                x: x
+                y: y
+                kind: .Floor
+                dir: .N
+                turn: ""
+                walls: 0
+                registers: []
+                param: 0
+            })
+        }
+    }
+    // Antenna at (0, 7) N, Reboot at (0, 6) E, Spawn 1 at (2, 7), Checkpoint 1 at (2, 5).
+    tiles[7 * 8 + 0] = Tile { x: 0, y: 7, kind: .Antenna, dir: .N, turn: "", walls: 0, registers: [], param: 0 }
+    tiles[6 * 8 + 0] = Tile { x: 0, y: 6, kind: .Reboot, dir: .E, turn: "", walls: 0, registers: [], param: 0 }
+    tiles[7 * 8 + 2] = Tile { x: 2, y: 7, kind: .Spawn, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+    tiles[5 * 8 + 2] = Tile { x: 2, y: 5, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+    let custom = Board {
+        id: "custom_abc"
+        name: "Mini Custom"
+        difficulty: "Custom"
+        width: 8
+        height: 8
+        checkpoint_count: 1
+        description: "Test custom board."
+        tiles: tiles
+        lasers: []
+    }
+    let bot = make_test_player(1, "CustomBot", 2, 7, .N)
+    bot.is_bot = true
+    bot.hand = [
+        make_card(1, .Move2),
+        make_card(2, .TurnLeft),
+        make_card(3, .TurnRight),
+        make_card(4, .BackUp),
+        make_card(5, .PowerUp),
+        make_card(6, .UTurn),
+    ]
+    bot.locked_program = [make_card(1, .Move2)]
+    let room = make_test_room("custom_abc", [bot])
+    room.custom_board = .Some(custom)
+
+    let ranks = compute_turn_order_ranks(room)
+    assert(ranks.len() == 1 && ranks[0] == 1)
+    let picks = choose_bot_program(room, 1)
+    assert(picks.len() == 5)
+    assert(vec_contains_u64(picks, 1)) // Move2 lands on Checkpoint 1!
+
+    execute_round(mut room)
+    assert(room.phase == "finished")
+    assert(room.winner_id == 1)
+}

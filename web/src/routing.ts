@@ -1,4 +1,4 @@
-export type LandingPage = "home" | "start" | "join" | "stream";
+export type LandingPage = "home" | "start" | "join" | "stream" | "maps";
 
 export interface ParsedLandingRoute {
   page: LandingPage;
@@ -34,6 +34,10 @@ export function parseLandingRoute(pathname: string, search: string): ParsedLandi
     return { page: "start", joinCode: "", streamCode: "", obs: false };
   }
 
+  if (cleanPath === "/maps") {
+    return { page: "maps", joinCode: "", streamCode: "", obs: false };
+  }
+
   return { page: "home", joinCode: "", streamCode: "", obs: false };
 }
 
@@ -45,6 +49,8 @@ export function landingPathForPage(page: LandingPage): string {
       return "/join";
     case "stream":
       return "/stream";
+    case "maps":
+      return "/maps";
     case "home":
     default:
       return "/";

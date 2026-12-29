@@ -31,7 +31,7 @@ export type TileKind =
 
 export type TileTurn = "" | "cw" | "ccw";
 
-export type GamePhase = "lobby" | "programming" | "finished";
+export type GamePhase = "lobby" | "programming" | "finished" | "abandoned";
 
 export type GameMode = "standard" | "stream";
 
@@ -165,6 +165,7 @@ export interface ClientGameView {
   is_display_host?: boolean;
   sabotage_enabled?: boolean;
   stream_delay_sec?: number;
+  abandoned_reason?: string;
   fault_supply_count?: number;
   last_notice?: string;
   round: number;
@@ -201,6 +202,55 @@ export interface HealthResponseView {
 
 export interface ErrorResponseView {
   error: string;
+}
+
+export interface CustomMapTileDto {
+  x: number;
+  y: number;
+  kind: TileKind;
+  dir?: Dir;
+  turn?: TileTurn;
+  walls?: number;
+  registers?: number[];
+  param?: number;
+}
+
+export interface CustomMapPayload {
+  v: number;
+  name: string;
+  author: string;
+  description: string;
+  width: number;
+  height: number;
+  tiles: CustomMapTileDto[];
+  lasers: BoardLaserView[];
+}
+
+export interface CustomMapSummaryView {
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  difficulty: string;
+  width: number;
+  height: number;
+  checkpoint_count: number;
+  votes: number;
+  has_voted: boolean;
+  plays: number;
+  export_string: string;
+  expires_in_hours: number;
+  board: BoardView;
+}
+
+export interface CustomMapsResponseView {
+  maps: CustomMapSummaryView[];
+}
+
+export interface VoteMapResponseView {
+  id: string;
+  votes: number;
+  has_voted: boolean;
 }
 
 export interface StoredSession {

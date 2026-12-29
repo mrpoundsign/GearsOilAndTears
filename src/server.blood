@@ -22,6 +22,12 @@ priv const ROUTE_API_ENERGY: u32 = 19
 priv const ROUTE_API_REMATCH: u32 = 20
 priv const ROUTE_API_SPECTATE: u32 = 21
 priv const ROUTE_API_OPTIONS: u32 = 22
+priv const ROUTE_STATIC_MAPS: u32 = 23
+priv const ROUTE_API_LEAVE: u32 = 24
+priv const ROUTE_API_CUSTOM_MAPS_LIST: u32 = 25
+priv const ROUTE_API_CUSTOM_MAPS_CREATE: u32 = 26
+priv const ROUTE_API_CUSTOM_MAP_GET: u32 = 27
+priv const ROUTE_API_CUSTOM_MAP_VOTE: u32 = 28
 
 priv fn json_error(status: u16, msg: str) -> http.Response {
     http.Response.json(status, ErrorResponseView { error: msg.clone() })
@@ -145,6 +151,7 @@ priv fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } 
     b.add(.Get, "/join", ROUTE_STATIC_JOIN)?
     b.add(.Get, "/stream", ROUTE_STATIC_STREAM)?
     b.add(.Get, "/start", ROUTE_STATIC_START)?
+    b.add(.Get, "/maps", ROUTE_STATIC_MAPS)?
     b.add(.Get, "/app.js", ROUTE_STATIC_JS)?
     b.add(.Get, "/styles.css", ROUTE_STATIC_CSS)?
     b.add(.Get, "/favicon.svg", ROUTE_STATIC_FAVICON)?
@@ -163,9 +170,42 @@ priv fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } 
     b.add(.Post, "/api/games/{code}/energy", ROUTE_API_ENERGY)?
     b.add(.Post, "/api/games/{code}/rematch", ROUTE_API_REMATCH)?
     b.add(.Post, "/api/games/{code}/options", ROUTE_API_OPTIONS)?
+    b.add(.Post, "/api/games/{code}/leave", ROUTE_API_LEAVE)?
+    b.add(.Get, "/api/custom-maps", ROUTE_API_CUSTOM_MAPS_LIST)?
+    b.add(.Post, "/api/custom-maps", ROUTE_API_CUSTOM_MAPS_CREATE)?
+    b.add(.Get, "/api/custom-maps/{id}", ROUTE_API_CUSTOM_MAP_GET)?
+    b.add(.Post, "/api/custom-maps/{id}/vote", ROUTE_API_CUSTOM_MAP_VOTE)?
 }
 
-priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, mut req: http.Request) -> http.Response needs { std.sys.Fs } {
+priv fn voter_id_from_req(req: http.Request) -> str {
+    match req.header("x-voter-id") {
+        .Some(v) => v.trim()
+        .None => match query_param_str(req, "voter_id") {
+            .Some(v) => v.trim()
+            .None => ""
+        }
+    }
+}
+
+priv fn resolve_custom_board(
+    maps: view std.sync.Shared<std.sync.Mutex<CustomMapStore>>,
+    board_id: str,
+) -> Option<Board> needs { std.sys.Fs, std.sys.Clock } {
+    let bid = board_id.trim()
+    if bid.len() == 0 || get_board(bid) is .Some(_) {
+        return .None
+    }
+    let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+    std.sync.Shared.with_mutex(maps, { mut ms =>
+        CustomMapStore.get_board_and_touch(mut ms, bid, now_sec)
+    })
+}
+
+priv fn handle_request(
+    store: view std.sync.Shared<std.sync.Mutex<RoomStore>>,
+    maps: view std.sync.Shared<std.sync.Mutex<CustomMapStore>>,
+    mut req: http.Request,
+) -> http.Response needs { std.sys.Fs, std.sys.Clock } {
     if http.unmatched_response(req) is .Some(ans) {
         if ans.status == 405 {
             return json_error(405, "method not allowed").with_header("Allow", req.allow)
@@ -174,7 +214,7 @@ priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, m
     }
 
     match req.route_id {
-        ROUTE_STATIC_INDEX | ROUTE_STATIC_JOIN | ROUTE_STATIC_STREAM | ROUTE_STATIC_START => serve_static("web/dist/index.html", "text/html; charset=utf-8")
+        ROUTE_STATIC_INDEX | ROUTE_STATIC_JOIN | ROUTE_STATIC_STREAM | ROUTE_STATIC_START | ROUTE_STATIC_MAPS => serve_static("web/dist/index.html", "text/html; charset=utf-8")
         ROUTE_STATIC_JS => serve_static("web/dist/app.js", "application/javascript; charset=utf-8")
         ROUTE_STATIC_CSS => serve_static("web/dist/styles.css", "text/css; charset=utf-8")
         ROUTE_STATIC_FAVICON => serve_static("web/dist/favicon.svg", "image/svg+xml")
@@ -193,16 +233,21 @@ priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, m
             match decode_req_json<CreateGameReq>(req) {
                 .Err(resp) => resp
                 .Ok(dto) => {
+                    let custom_opt = resolve_custom_board(maps, dto.board_id)
                     let res = std.sync.Shared.with_mutex(store, { mut st =>
-                        let m = dto.mode.trim()
-                        if dto.stream_delay_sec > 0 {
+                        if custom_opt is .Some(_) {
+                            create_room_with_board(mut st, dto.host_name, dto.board_id, custom_opt, dto.mode, dto.sabotage_enabled, dto.stream_delay_sec)
+                        } else if dto.stream_delay_sec > 0 {
                             create_room_with_config(mut st, dto.host_name, dto.board_id, dto.mode, dto.sabotage_enabled, dto.stream_delay_sec)
                         } else if dto.sabotage_enabled {
                             create_room_with_options(mut st, dto.host_name, dto.board_id, dto.mode, true)
-                        } else if m.len() == 0 || m == "standard" {
-                            create_room(mut st, dto.host_name, dto.board_id)
                         } else {
-                            create_room_with_mode(mut st, dto.host_name, dto.board_id, dto.mode)
+                            let m = dto.mode.trim()
+                            if m.len() == 0 || m == "standard" {
+                                create_room(mut st, dto.host_name, dto.board_id)
+                            } else {
+                                create_room_with_mode(mut st, dto.host_name, dto.board_id, dto.mode)
+                            }
                         }
                     })
                     match res {
@@ -251,8 +296,8 @@ priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, m
             let .Some(token) = token_opt else {
                 return json_error(403, "missing player token")
             }
-            let res = std.sync.Shared.with_mutex(store, { st =>
-                get_client_view(st, code, pid, token)
+            let res = std.sync.Shared.with_mutex(store, { mut st =>
+                get_client_view(mut st, code, pid, token)
             })
             match res {
                 .Ok(view) => http.Response.json(200, view)
@@ -272,8 +317,8 @@ priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, m
                 .Some(t) => t
                 .None => ""
             }
-            let res = std.sync.Shared.with_mutex(store, { st =>
-                get_spectator_view(st, code, token)
+            let res = std.sync.Shared.with_mutex(store, { mut st =>
+                get_spectator_view(mut st, code, token)
             })
             match res {
                 .Ok(view) => http.Response.json(200, view)
@@ -306,8 +351,13 @@ priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, m
             match decode_req_json<BoardReq>(req) {
                 .Err(resp) => resp
                 .Ok(dto) => {
+                    let custom_opt = resolve_custom_board(maps, dto.board_id)
                     let res = std.sync.Shared.with_mutex(store, { mut st =>
-                        set_board(mut st, code, dto.token, dto.board_id)
+                        if custom_opt is .Some(_) {
+                            set_board_with_custom(mut st, code, dto.token, dto.board_id, custom_opt)
+                        } else {
+                            set_board(mut st, code, dto.token, dto.board_id)
+                        }
                     })
                     match res {
                         .Ok(view) => http.Response.json(200, view)
@@ -407,6 +457,97 @@ priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, m
             }
         }
 
+        ROUTE_API_LEAVE => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<LeaveReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        leave_room(mut st, code, dto.token)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_CUSTOM_MAPS_LIST => {
+            let q = match query_param_str(req, "q") {
+                .Some(s) => s
+                .None => ""
+            }
+            let sort = match query_param_str(req, "sort") {
+                .Some(s) => s
+                .None => "votes"
+            }
+            let voter_id = voter_id_from_req(req)
+            let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+            let list = std.sync.Shared.with_mutex(maps, { mut ms =>
+                CustomMapStore.list_maps(mut ms, q, sort, voter_id, now_sec)
+            })
+            http.Response.json(200, CustomMapsResponseView { maps: move list })
+        }
+
+        ROUTE_API_CUSTOM_MAPS_CREATE => {
+            match decode_req_json<CreateCustomMapReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+                    let res = std.sync.Shared.with_mutex(maps, { mut ms =>
+                        CustomMapStore.create_or_import(mut ms, dto, now_sec)
+                    })
+                    match res {
+                        .Ok(summary) => http.Response.json(201, summary)
+                        .Err(msg) => json_error(400, msg)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_CUSTOM_MAP_GET => {
+            let .Some(id) = req.param(0) else {
+                return json_error(400, "missing map id")
+            }
+            let voter_id = voter_id_from_req(req)
+            let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+            let res = std.sync.Shared.with_mutex(maps, { mut ms =>
+                CustomMapStore.get_summary(mut ms, id, voter_id, now_sec)
+            })
+            match res {
+                .Some(summary) => http.Response.json(200, summary)
+                .None => json_error(404, "custom map not found or expired")
+            }
+        }
+
+        ROUTE_API_CUSTOM_MAP_VOTE => {
+            let .Some(id) = req.param(0) else {
+                return json_error(400, "missing map id")
+            }
+            match decode_req_json<VoteMapReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let now_sec = std.sys.Clock.wall().ns / 1_000_000_000
+                    let res = std.sync.Shared.with_mutex(maps, { mut ms =>
+                        CustomMapStore.toggle_vote(mut ms, id, dto.voter_id, now_sec)
+                    })
+                    match res {
+                        .Ok(vote_res) => http.Response.json(200, vote_res)
+                        .Err(msg) => {
+                            if msg.contains("not found") || msg.contains("expired") {
+                                json_error(404, msg)
+                            } else {
+                                json_error(400, msg)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         _ => json_error(404, "not found")
     }
 }
@@ -420,40 +561,81 @@ priv fn make_live_shared_store() -> std.sync.Shared<std.sync.Mutex<RoomStore>> n
     std.sync.Shared.new_mutex<RoomStore>(move initial)
 }
 
+priv fn make_live_shared_maps() -> std.sync.Shared<std.sync.Mutex<CustomMapStore>> needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let dir: str = match std.sys.Env.var("GOAT_DATA_DIR") {
+        .Some(d) => {
+            let t = d.trim()
+            if t.len() > 0 { t } else { "data" }
+        }
+        .None => "data"
+    }
+    let path = "${dir}/custom_maps.json"
+    let key: std.crypto.SipKey = try {
+        std.crypto.SipKey.random()?
+    } catch {
+        std.os.Errno { .. } => std.crypto.SipKey.from_bytes([21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36])
+    }
+    let seed: u64 = try {
+        let raw = std.sys.Random.bytes(8)?
+        let s: u64 = 0
+        for i in 0..raw.len() {
+            s = (s << 8) | raw[i].to_u64()
+        }
+        s
+    } catch {
+        std.os.Errno { .. } => 0xc0de_cafe_5678_9abc
+    }
+    let initial = CustomMapStore.load_or_new(path, seed, key)
+    std.sync.Shared.new_mutex<CustomMapStore>(move initial)
+}
+
 priv fn make_test_shared_store(seed: u64) -> std.sync.Shared<std.sync.Mutex<RoomStore>> {
     let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([11, 22, 33, 44, 55, 66, 77, 88, 99, 10, 20, 30, 40, 50, 60, 70])
     std.sync.Shared.new_mutex<RoomStore>(RoomStore.new(seed, key))
+}
+
+priv fn make_test_shared_maps(seed: u64) -> std.sync.Shared<std.sync.Mutex<CustomMapStore>> {
+    let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46])
+    std.sync.Shared.new_mutex<CustomMapStore>(CustomMapStore.new_memory(seed, key))
 }
 
 priv fn release_shared_store(move s: std.sync.Shared<std.sync.Mutex<RoomStore>>) {
     std.sync.Shared.release_mutex<RoomStore>(move s)
 }
 
-// Production HTTP application layer backed by OS randomness.
-pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Random } {
+priv fn release_shared_maps(move s: std.sync.Shared<std.sync.Mutex<CustomMapStore>>) {
+    std.sync.Shared.release_mutex<CustomMapStore>(move s)
+}
+
+// Production HTTP application layer backed by OS randomness and disk-persisted custom maps.
+pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_live_shared_store()
+    let maps: std.sync.Shared<std.sync.Mutex<CustomMapStore>> = make_live_shared_maps()
     defer release_shared_store(move store)
+    defer release_shared_maps(move maps)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        handle_request(store, mut req)
+        handle_request(store, maps, mut req)
     }
 }
 
 // Deterministic HTTP application layer for unit and loopback tests.
-pub layer ArenaApp.Test(seed: u64): http.App needs { std.sys.Fs } {
+pub layer ArenaApp.Test(seed: u64): http.App needs { std.sys.Fs, std.sys.Clock } {
     let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_test_shared_store(seed)
+    let maps: std.sync.Shared<std.sync.Mutex<CustomMapStore>> = make_test_shared_maps(seed)
     defer release_shared_store(move store)
+    defer release_shared_maps(move maps)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        handle_request(store, mut req)
+        handle_request(store, maps, mut req)
     }
 }
 

@@ -83,11 +83,35 @@ describe("round-guide", () => {
     expect(html).toContain("42-Card Mixed Fault Supply");
     expect(html).toContain("30 Glitch");
     expect(html).toContain("Sabotage Mode");
+    expect(html).toContain("Fault Cards");
     expect(html).toContain("Glitch");
     expect(html).toContain("Short Circuit");
     expect(html).toContain("Reboot Fault");
     expect(html).toContain("Feedback Loop");
     expect(html).toContain("<svg");
+    expect(html).not.toContain("<img");
+
+    // Inline icons on every Round Order step (Phase 1, 2.1..2.7 including dual belt/laser icons, Phase 3)
+    const stepIconMatches = html.match(/class="rules-step-icon"/g) ?? [];
+    expect(stepIconMatches.length).toBe(9);
+
+    // Inline icon badges on all 5 Key Systems cards
+    const cardIconMatches = html.match(/class="rules-card-icon"/g) ?? [];
+    expect(cardIconMatches.length).toBe(5);
+
+    // Mini pure-SVG card thumbnails for all 4 Fault cards
+    const faultThumbMatches = html.match(/class="rules-fault-thumb"><svg /g) ?? [];
+    expect(faultThumbMatches.length).toBe(4);
+    expect(html).toContain('aria-label="Glitch card (Fault)"');
+    expect(html).toContain('aria-label="Short Circuit card (Fault)"');
+    expect(html).toContain('aria-label="Reboot Fault card (Fault)"');
+    expect(html).toContain('aria-label="Feedback Loop card (Fault)"');
+
+    // Arena Tile Legend has all 12 tiles + Wall + Board Laser = 14 swatches
+    const swatchMatches = html.match(/class="legend-swatch"><svg /g) ?? [];
+    expect(swatchMatches.length).toBe(14);
+    expect(html).toContain("<strong>Wall</strong>");
+    expect(html).toContain("<strong>Board Laser</strong>");
 
     const lower = html.toLowerCase();
     for (const term of FORBIDDEN_TERMS) {
