@@ -17,6 +17,24 @@ import {
 } from "./types";
 
 export const MAP_STRING_PREFIX = "GOATMAP1:";
+export const LOCAL_MAPS_STORAGE_KEY = "goat.saved_maps.v1";
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface SavedLocalMap {
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  width: number;
+  height: number;
+  checkpoint_count: number;
+  export_string: string;
+  saved_at: number;
+}
 
 export type EditorTool =
   | TileKind
@@ -122,24 +140,158 @@ export function stepEditorWheel(
   return { tool, dir, param, changed: false };
 }
 
-export type MapsTab = "browse" | "editor";
+export type MapsTab = "browse" | "saved" | "editor";
 export type MapsSortMode = "votes" | "plays" | "newest";
 
 export interface MapsWorkshopOptions {
   activeTab: MapsTab;
   maps: readonly CustomMapSummaryView[];
+  savedMaps?: readonly SavedLocalMap[];
   loading?: boolean;
   error?: string;
   notice?: string;
   searchQuery?: string;
   sort?: MapsSortMode;
   editorMap: CustomMapPayload;
+  editorLocalId?: string | null;
   editorTool: EditorTool;
   editorDir: Dir;
   editorParam: number;
   editorPushRegs: readonly number[];
   editorString?: string;
   editorBusy?: boolean;
+}
+
+function getDefaultStorage(): StorageLike | null {
+  try {
+    if (typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  return null;
+}
+
+export function savedLocalMapToPayload(saved: SavedLocalMap): CustomMapPayload | null {
+  try {
+    return decodeCustomMapString(saved.export_string);
+  } catch {
+    return null;
+  }
+}
+
+export function savedLocalMapToBoardView(saved: SavedLocalMap): BoardView | null {
+  const payload = savedLocalMapToPayload(saved);
+  if (!payload) return null;
+  return payloadToBoardView(payload, saved.id);
+}
+
+export function isSavedLocalMapPlayable(saved: SavedLocalMap): boolean {
+  const payload = savedLocalMapToPayload(saved);
+  return payload !== null && validateCustomMap(payload).length === 0;
+}
+
+export function loadSavedLocalMaps(storage?: StorageLike | null): SavedLocalMap[] {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return [];
+  try {
+    const raw = store.getItem(LOCAL_MAPS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: SavedLocalMap[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const exportStr = typeof obj.export_string === "string" ? obj.export_string.trim() : "";
+      if (!id || !exportStr) continue;
+      let decoded: CustomMapPayload;
+      try {
+        decoded = decodeCustomMapString(exportStr);
+      } catch {
+        continue;
+      }
+      const cpCount = decoded.tiles.filter((t) => t.kind === "checkpoint").length;
+      out.push({
+        id,
+        name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : decoded.name || "Untitled Map",
+        author: typeof obj.author === "string" && obj.author.trim() ? obj.author.trim() : decoded.author || "Pilot",
+        description: typeof obj.description === "string" ? obj.description : decoded.description || "",
+        width: decoded.width,
+        height: decoded.height,
+        checkpoint_count: cpCount,
+        export_string: exportStr,
+        saved_at: typeof obj.saved_at === "number" && Number.isFinite(obj.saved_at) ? obj.saved_at : 0,
+      });
+    }
+    return out.sort((a, b) => b.saved_at - a.saved_at);
+  } catch {
+    return [];
+  }
+}
+
+export function persistSavedLocalMaps(
+  maps: readonly SavedLocalMap[],
+  storage?: StorageLike | null,
+): boolean {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return false;
+  try {
+    store.setItem(LOCAL_MAPS_STORAGE_KEY, JSON.stringify(maps));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function upsertSavedLocalMap(
+  maps: readonly SavedLocalMap[],
+  payload: CustomMapPayload,
+  existingId?: string | null,
+  nowMs = Date.now(),
+): { maps: SavedLocalMap[]; saved: SavedLocalMap } {
+  const cleanName = String(payload.name ?? "").trim() || "Untitled Map";
+  const cleanAuthor = String(payload.author ?? "").trim() || "Pilot";
+  const cleanDesc = String(payload.description ?? "");
+  const normalized: CustomMapPayload = {
+    v: 1,
+    name: cleanName,
+    author: cleanAuthor,
+    description: cleanDesc,
+    width: Math.trunc(payload.width),
+    height: Math.trunc(payload.height),
+    tiles: payload.tiles.map((t) => ({ ...t, registers: t.registers ? [...t.registers] : undefined })),
+    lasers: payload.lasers.map((l) => ({ ...l })),
+  };
+  const exportStr = encodeCustomMapString(normalized);
+  const cpCount = normalized.tiles.filter((t) => t.kind === "checkpoint").length;
+  const matched = existingId ? maps.find((m) => m.id === existingId) : undefined;
+  const id = matched
+    ? matched.id
+    : `local_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const saved: SavedLocalMap = {
+    id,
+    name: cleanName,
+    author: cleanAuthor,
+    description: cleanDesc,
+    width: normalized.width,
+    height: normalized.height,
+    checkpoint_count: cpCount,
+    export_string: exportStr,
+    saved_at: nowMs,
+  };
+  const rest = maps.filter((m) => m.id !== id);
+  return { maps: [saved, ...rest], saved };
+}
+
+export function deleteSavedLocalMap(
+  maps: readonly SavedLocalMap[],
+  id: string,
+): SavedLocalMap[] {
+  return maps.filter((m) => m.id !== id);
 }
 
 const VALID_TILE_KINDS = new Set<TileKind>([
@@ -935,6 +1087,7 @@ function renderBrowseTabHtml(opts: MapsWorkshopOptions): string {
                 ${m.description ? `<p class="map-card-desc">${escapeHtml(m.description)}</p>` : ""}
                 <div class="map-card-actions">
                   <button type="button" class="btn btn-sm ${m.has_voted ? "btn-primary" : "btn-secondary"}" data-action="maps-vote" data-map-id="${escapeHtml(m.id)}">▲ Vote (${m.votes})</button>
+                  <button type="button" class="btn btn-sm btn-secondary" data-action="maps-save-local" data-map-id="${escapeHtml(m.id)}">Save Local</button>
                   <button type="button" class="btn btn-sm btn-ghost" data-action="maps-copy-string" data-map-id="${escapeHtml(m.id)}">Copy String</button>
                   <button type="button" class="btn btn-sm btn-ghost" data-action="maps-remix" data-map-id="${escapeHtml(m.id)}">Remix</button>
                   <button type="button" class="btn btn-sm btn-primary" data-action="maps-play" data-map-id="${escapeHtml(m.id)}">Play This Map</button>
@@ -959,6 +1112,58 @@ function renderBrowseTabHtml(opts: MapsWorkshopOptions): string {
         <button type="button" class="btn btn-secondary" data-action="maps-import-string">Import String</button>
       </div>
     </div>
+    ${cardsHtml}
+  </div>`;
+}
+
+function renderSavedTabHtml(opts: MapsWorkshopOptions): string {
+  const savedMaps = opts.savedMaps ?? [];
+
+  const cardsHtml =
+    savedMaps.length === 0
+      ? `<div class="maps-empty panel">No maps saved in this browser yet. Click <strong>Save Locally</strong> in the Map Editor, click <strong>Save Local</strong> on a community map, or paste a <code>GOATMAP1:</code> string above!</div>`
+      : `<div class="maps-grid">${savedMaps
+          .map((s) => {
+            const board = savedLocalMapToBoardView(s);
+            const playable = isSavedLocalMapPlayable(s);
+            const preview = board
+              ? renderBoardSvg({ board, players: [], showCoords: false })
+              : `<div class="maps-empty">Preview unavailable</div>`;
+            const badge = playable
+              ? `<span class="tag map-local-badge">Saved Locally</span>`
+              : `<span class="tag map-draft-badge">Draft</span>`;
+            return `<article class="map-card panel" data-local-id="${escapeHtml(s.id)}">
+              <div class="map-card-preview">${preview}</div>
+              <div class="map-card-body">
+                <div class="map-card-head">
+                  <h3 class="map-card-title">${escapeHtml(s.name)}</h3>
+                  ${badge}
+                </div>
+                <div class="map-card-meta">
+                  <span>by <strong>${escapeHtml(s.author)}</strong></span>
+                  <span>${s.width}×${s.height} · ${s.checkpoint_count} CP</span>
+                </div>
+                ${s.description ? `<p class="map-card-desc">${escapeHtml(s.description)}</p>` : ""}
+                <div class="map-card-actions">
+                  <button type="button" class="btn btn-sm btn-secondary" data-action="local-edit" data-local-id="${escapeHtml(s.id)}">Edit</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-action="local-copy-string" data-local-id="${escapeHtml(s.id)}">Copy String</button>
+                  <button type="button" class="btn btn-sm btn-primary" data-action="local-play" data-local-id="${escapeHtml(s.id)}"${playable ? "" : ' disabled title="Finish fixing validation errors in the editor before playing this draft"'}>Play This Map</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-action="local-delete" data-local-id="${escapeHtml(s.id)}">Delete</button>
+                </div>
+              </div>
+            </article>`;
+          })
+          .join("")}</div>`;
+
+  return `<div class="maps-browse">
+    <div class="maps-toolbar panel">
+      <div class="maps-import-group">
+        <input id="local-import-input" class="input" type="text" placeholder="Paste GOATMAP1:… string to save locally" aria-label="Save GOATMAP1 string locally" />
+        <button type="button" class="btn btn-secondary" data-action="local-import-string">Save String Locally</button>
+      </div>
+      <button type="button" class="btn btn-primary" data-action="local-new">New Map</button>
+    </div>
+    <p class="maps-subtitle" style="margin:0;">Stored in this browser's <code>localStorage</code> — saved maps and WIP drafts never expire.</p>
     ${cardsHtml}
   </div>`;
 }
@@ -1073,6 +1278,11 @@ function renderEditorTabHtml(opts: MapsWorkshopOptions): string {
         </div>
       </div>
 
+      <div class="ed-local-save-row">
+        <button type="button" class="btn btn-secondary" data-action="ed-save-local">${opts.editorLocalId ? "Update Local Save" : "Save Locally"}</button>
+        ${opts.editorLocalId ? `<button type="button" class="btn btn-ghost" data-action="ed-save-local-copy">Save Copy</button>` : ""}
+      </div>
+
       <button type="button" class="btn btn-primary ed-publish-btn" data-action="ed-publish"${!isValid || opts.editorBusy ? " disabled" : ""}>${opts.editorBusy ? "Publishing…" : "Publish & Play"}</button>
     </aside>
 
@@ -1099,18 +1309,20 @@ export function renderMapsWorkshopHtml(opts: MapsWorkshopOptions): string {
       : "",
   ].join("");
 
+  const savedCount = (opts.savedMaps ?? []).length;
   return `<section class="maps-workshop" aria-label="Custom Maps Workshop">
     <div class="maps-workshop-header">
       <div>
         <h1 class="maps-title">Custom Maps Workshop</h1>
-        <p class="maps-subtitle">Browse community arenas, paste <code>GOATMAP1:</code> strings, or build and publish your own. Maps expire after 5 unused days.</p>
+        <p class="maps-subtitle">Browse community arenas, keep maps saved locally forever, or build and publish your own. Community maps expire after 5 unused days.</p>
       </div>
       <div class="maps-tabs" role="tablist" aria-label="Maps Workshop views">
         <button type="button" class="btn${opts.activeTab === "browse" ? " btn-primary" : " btn-secondary"}" data-action="maps-tab" data-tab="browse" role="tab" aria-selected="${opts.activeTab === "browse"}">Community Maps</button>
+        <button type="button" class="btn${opts.activeTab === "saved" ? " btn-primary" : " btn-secondary"}" data-action="maps-tab" data-tab="saved" role="tab" aria-selected="${opts.activeTab === "saved"}">Saved Locally (${savedCount})</button>
         <button type="button" class="btn${opts.activeTab === "editor" ? " btn-primary" : " btn-secondary"}" data-action="maps-tab" data-tab="editor" role="tab" aria-selected="${opts.activeTab === "editor"}">Map Editor</button>
       </div>
     </div>
     ${bannerHtml}
-    ${opts.activeTab === "editor" ? renderEditorTabHtml(opts) : renderBrowseTabHtml(opts)}
+    ${opts.activeTab === "editor" ? renderEditorTabHtml(opts) : opts.activeTab === "saved" ? renderSavedTabHtml(opts) : renderBrowseTabHtml(opts)}
   </section>`;
 }

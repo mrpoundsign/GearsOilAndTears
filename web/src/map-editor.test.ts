@@ -1,17 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
+  LOCAL_MAPS_STORAGE_KEY,
   MAP_STRING_PREFIX,
   applyEditorTool,
   createStarterCustomMap,
   decodeCustomMapString,
+  deleteSavedLocalMap,
   dirToArrow,
   encodeCustomMapString,
   invertPushRegisters,
+  isSavedLocalMapPlayable,
+  loadSavedLocalMaps,
   payloadToBoardView,
+  persistSavedLocalMaps,
   renderMapsWorkshopHtml,
   resizeCustomMap,
   stepEditorWheel,
+  upsertSavedLocalMap,
   validateCustomMap,
+  type StorageLike,
 } from "./map-editor";
 import { WALL_EAST, WALL_NORTH, type CustomMapSummaryView } from "./types";
 
@@ -291,5 +298,124 @@ describe("map-editor", () => {
     expect(editorHtml).toContain('data-action="ed-import"');
     expect(editorHtml).toContain('data-action="ed-publish"');
     expect(editorHtml).toContain("Ready to publish!");
+    expect(editorHtml).toContain('data-action="ed-save-local"');
+    expect(editorHtml).toContain("Save Locally");
+    expect(editorHtml).not.toContain('data-action="ed-save-local-copy"');
+
+    const editingLocalHtml = renderMapsWorkshopHtml({
+      activeTab: "editor",
+      maps: [],
+      savedMaps: [],
+      editorMap: starter,
+      editorLocalId: "local_abc",
+      editorTool: "conveyor",
+      editorDir: "E",
+      editorParam: 1,
+      editorPushRegs: [1, 3, 5],
+    });
+    expect(editingLocalHtml).toContain("Update Local Save");
+    expect(editingLocalHtml).toContain('data-action="ed-save-local-copy"');
+  });
+
+  it("persists, updates, deletes, and validates browser localStorage Saved Maps", () => {
+    const store = new Map<string, string>();
+    const fakeStorage: StorageLike = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+    };
+    const brokenStorage: StorageLike = {
+      getItem: () => "{not-json",
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+
+    const starter = createStarterCustomMap(10, 10);
+    starter.name = "Local Arena";
+    const first = upsertSavedLocalMap([], starter, null, 1000);
+    expect(first.saved.id.startsWith("local_")).toBe(true);
+    expect(isSavedLocalMapPlayable(first.saved)).toBe(true);
+
+    // Incomplete WIP draft saves cleanly and is flagged as not playable
+    const draft = { ...starter, name: "", tiles: [] };
+    const withDraft = upsertSavedLocalMap(first.maps, draft, null, 2000);
+    expect(withDraft.saved.name).toBe("Untitled Map");
+    expect(isSavedLocalMapPlayable(withDraft.saved)).toBe(false);
+    expect(withDraft.maps.map((m) => m.id)).toEqual([withDraft.saved.id, first.saved.id]);
+
+    // Update-in-place preserves id and moves updated map to top
+    const updated = upsertSavedLocalMap(withDraft.maps, { ...starter, name: "Local Arena v2" }, first.saved.id, 3000);
+    expect(updated.saved.id).toBe(first.saved.id);
+    expect(updated.saved.name).toBe("Local Arena v2");
+    expect(updated.maps.map((m) => m.id)).toEqual([first.saved.id, withDraft.saved.id]);
+
+    // Round-trip via localStorage (newest first)
+    expect(persistSavedLocalMaps(updated.maps, fakeStorage)).toBe(true);
+    expect(store.has(LOCAL_MAPS_STORAGE_KEY)).toBe(true);
+    const loaded = loadSavedLocalMaps(fakeStorage);
+    expect(loaded.map((m) => m.id)).toEqual([first.saved.id, withDraft.saved.id]);
+
+    // Corrupt entries dropped & broken storage fails gracefully without throwing
+    store.set(LOCAL_MAPS_STORAGE_KEY, JSON.stringify([{ id: "bad", export_string: "!!!" }, updated.maps[0]]));
+    expect(loadSavedLocalMaps(fakeStorage).map((m) => m.id)).toEqual([first.saved.id]);
+    expect(loadSavedLocalMaps(brokenStorage)).toEqual([]);
+    expect(persistSavedLocalMaps(updated.maps, brokenStorage)).toBe(false);
+
+    // Delete removes target entry
+    const afterDelete = deleteSavedLocalMap(updated.maps, first.saved.id);
+    expect(afterDelete.map((m) => m.id)).toEqual([withDraft.saved.id]);
+
+    // UI tabs & badges
+    const summary: CustomMapSummaryView = {
+      id: "cm_1",
+      name: "Server Map",
+      author: "Host",
+      description: "",
+      difficulty: "Custom",
+      width: 10,
+      height: 10,
+      checkpoint_count: 3,
+      votes: 2,
+      has_voted: false,
+      plays: 4,
+      export_string: encodeCustomMapString(starter),
+      expires_in_hours: 96,
+      board: payloadToBoardView(starter, "cm_1"),
+    };
+    const browseHtml = renderMapsWorkshopHtml({
+      activeTab: "browse",
+      maps: [summary],
+      savedMaps: updated.maps,
+      editorMap: starter,
+      editorTool: "conveyor",
+      editorDir: "E",
+      editorParam: 1,
+      editorPushRegs: [1, 3, 5],
+    });
+    expect(browseHtml).toContain("Saved Locally (2)");
+    expect(browseHtml).toContain('data-action="maps-save-local" data-map-id="cm_1"');
+
+    const savedHtml = renderMapsWorkshopHtml({
+      activeTab: "saved",
+      maps: [],
+      savedMaps: updated.maps,
+      editorMap: starter,
+      editorTool: "conveyor",
+      editorDir: "E",
+      editorParam: 1,
+      editorPushRegs: [1, 3, 5],
+    });
+    expect(savedHtml).toContain('id="local-import-input"');
+    expect(savedHtml).toContain('data-action="local-import-string"');
+    expect(savedHtml).toContain('data-action="local-new"');
+    expect(savedHtml).toContain("map-local-badge");
+    expect(savedHtml).toContain("map-draft-badge");
+    expect(savedHtml).toContain(`data-action="local-edit" data-local-id="${first.saved.id}"`);
+    expect(savedHtml).toContain(`data-action="local-copy-string" data-local-id="${first.saved.id}"`);
+    expect(savedHtml).toContain(`data-action="local-play" data-local-id="${first.saved.id}"`);
+    expect(savedHtml).toContain(`data-action="local-delete" data-local-id="${first.saved.id}"`);
+    expect(savedHtml).toMatch(new RegExp(`data-action="local-play" data-local-id="${withDraft.saved.id}" disabled`));
   });
 });

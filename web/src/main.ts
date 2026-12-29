@@ -4,14 +4,21 @@ import {
   applyEditorTool,
   createStarterCustomMap,
   decodeCustomMapString,
+  deleteSavedLocalMap,
   encodeCustomMapString,
   invertPushRegisters,
+  isSavedLocalMapPlayable,
+  loadSavedLocalMaps,
+  persistSavedLocalMaps,
   renderMapsWorkshopHtml,
   resizeCustomMap,
+  savedLocalMapToBoardView,
   stepEditorWheel,
+  upsertSavedLocalMap,
   type EditorTool,
   type MapsSortMode,
   type MapsTab,
+  type SavedLocalMap,
 } from "./map-editor";
 import {
   getSubStepLabel,
@@ -97,6 +104,7 @@ interface AppState {
   tutorialStep: number;
   voterId: string;
   customMaps: CustomMapSummaryView[];
+  savedMaps: SavedLocalMap[];
   mapsLoading: boolean;
   mapsError: string | null;
   mapsNotice: string | null;
@@ -104,6 +112,7 @@ interface AppState {
   mapsSearch: string;
   mapsSort: MapsSortMode;
   editorMap: CustomMapPayload;
+  editorLocalId: string | null;
   editorTool: EditorTool;
   editorDir: Dir;
   editorParam: number;
@@ -159,6 +168,7 @@ const state: AppState = {
   tutorialStep: 0,
   voterId: getOrCreateVoterId(),
   customMaps: [],
+  savedMaps: loadSavedLocalMaps(),
   mapsLoading: false,
   mapsError: null,
   mapsNotice: null,
@@ -166,6 +176,7 @@ const state: AppState = {
   mapsSearch: "",
   mapsSort: "votes",
   editorMap: createStarterCustomMap(10, 10),
+  editorLocalId: null,
   editorTool: "conveyor",
   editorDir: "E",
   editorParam: 1,
@@ -655,11 +666,23 @@ function leaveRoom(notifyServer = true): void {
   render();
 }
 
+async function resolvePlayableBoardId(boardId: string): Promise<string> {
+  if (!boardId.startsWith("local_")) return boardId;
+  const saved = state.savedMaps.find((m) => m.id === boardId);
+  if (!saved) throw new Error("Saved local map not found.");
+  const existing = state.customMaps.find((m) => m.export_string === saved.export_string);
+  if (existing) return existing.id;
+  const published = await defaultApi.createCustomMap(saved.export_string);
+  state.customMaps = [published, ...state.customMaps.filter((m) => m.id !== published.id)];
+  return published.id;
+}
+
 async function handleCreateStreamGame(boardId: string): Promise<void> {
   state.busy = true;
   render();
   try {
-    const res = await defaultApi.createGame("", boardId, "stream", state.startSabotage, state.startStreamDelay);
+    const resolvedBoardId = await resolvePlayableBoardId(boardId);
+    const res = await defaultApi.createGame("", resolvedBoardId, "stream", state.startSabotage, state.startStreamDelay);
     state.session = {
       code: res.code.toUpperCase(),
       playerId: res.player_id,
@@ -689,7 +712,8 @@ async function handleCreateClassicGame(name: string, boardId: string): Promise<v
   state.busy = true;
   render();
   try {
-    const res = await defaultApi.createGame(cleanName, boardId, "standard", state.startSabotage, state.startStreamDelay);
+    const resolvedBoardId = await resolvePlayableBoardId(boardId);
+    const res = await defaultApi.createGame(cleanName, resolvedBoardId, "standard", state.startSabotage, state.startStreamDelay);
     state.session = {
       code: res.code.toUpperCase(),
       playerId: res.player_id,
@@ -887,7 +911,10 @@ function renderBoardPicker(
   selectedId: string,
   action: "select-board" | "select-stream-board",
 ): string {
-  if (state.boards.length > 0 || state.customMaps.length > 0) {
+  const playableLocal = action === "select-board"
+    ? state.savedMaps.filter((s) => isSavedLocalMapPlayable(s))
+    : [];
+  if (state.boards.length > 0 || state.customMaps.length > 0 || playableLocal.length > 0) {
     const builtInHtml = state.boards
       .map((b) => {
         const selected = b.id === selectedId;
@@ -903,9 +930,28 @@ function renderBoardPicker(
         </button>`;
       })
       .join("");
+    const localExportSet = new Set(playableLocal.map((s) => s.export_string));
+    const localHtml = playableLocal
+      .map((s) => {
+        const selected = s.id === selectedId;
+        const board = savedLocalMapToBoardView(s);
+        const preview = board ? renderBoardSvg({ board, players: [], showCoords: false }) : "";
+        return `<button type="button" class="board-option ${selected ? "selected" : ""}" data-action="${action}" data-board-id="${escapeHtml(s.id)}">
+          <div class="preview-svg-box">${preview}</div>
+          <div class="board-option-title">${escapeHtml(s.name)}</div>
+          <div class="board-option-meta">
+            <span class="tag map-local-badge">Saved Locally</span>
+            <span>${s.width}×${s.height}</span>
+            <span>${s.checkpoint_count} CP</span>
+          </div>
+          <p class="board-option-desc">by ${escapeHtml(s.author)}${s.description ? ` — ${escapeHtml(s.description)}` : ""}</p>
+        </button>`;
+      })
+      .join("");
     const customHtml =
       action === "select-board"
         ? state.customMaps
+            .filter((m) => !localExportSet.has(m.export_string))
             .map((m) => {
               const selected = m.id === selectedId;
               return `<button type="button" class="board-option ${selected ? "selected" : ""}" data-action="${action}" data-board-id="${escapeHtml(m.id)}">
@@ -922,7 +968,7 @@ function renderBoardPicker(
             })
             .join("")
         : "";
-    return builtInHtml + customHtml;
+    return builtInHtml + localHtml + customHtml;
   }
   if (state.boardsError) {
     return `<div class="empty-state">Unable to load arenas (${escapeHtml(state.boardsError)}). <button type="button" class="btn btn-sm" data-action="retry-boards">Retry</button></div>`;
@@ -1143,12 +1189,14 @@ function renderLandingHtml(): string {
       return renderMapsWorkshopHtml({
         activeTab: state.mapsTab,
         maps: state.customMaps,
+        savedMaps: state.savedMaps,
         searchQuery: state.mapsSearch,
         sort: state.mapsSort,
         loading: state.mapsLoading,
         error: state.mapsError ?? undefined,
         notice: state.mapsNotice ?? undefined,
         editorMap: state.editorMap,
+        editorLocalId: state.editorLocalId,
         editorTool: state.editorTool,
         editorDir: state.editorDir,
         editorParam: state.editorParam,
@@ -1193,12 +1241,20 @@ function renderStreamLobbyHtml(game: ClientGameView): string {
     })
     .join("");
 
-  const boardOptions = game.available_boards
+  const localLobbyOptions = state.savedMaps
+    .filter((s) => isSavedLocalMapPlayable(s) && s.id !== game.board.id)
     .map(
-      (b) =>
-        `<option value="${escapeHtml(b.id)}" ${b.id === game.board.id ? "selected" : ""}>${escapeHtml(b.name)} (${escapeHtml(b.difficulty)}, ${b.checkpoint_count} CP)</option>`,
+      (s) =>
+        `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (Saved Locally, ${s.checkpoint_count} CP)</option>`,
     )
     .join("");
+  const boardOptions =
+    game.available_boards
+      .map(
+        (b) =>
+          `<option value="${escapeHtml(b.id)}" ${b.id === game.board.id ? "selected" : ""}>${escapeHtml(b.name)} (${escapeHtml(b.difficulty)}, ${b.checkpoint_count} CP)</option>`,
+      )
+      .join("") + localLobbyOptions;
 
   return `
     <div class="stream-lobby-layout">
@@ -1291,12 +1347,20 @@ function renderClassicLobbyHtml(game: ClientGameView): string {
     })
     .join("");
 
-  const boardOptions = game.available_boards
+  const localLobbyOptions = state.savedMaps
+    .filter((s) => isSavedLocalMapPlayable(s) && s.id !== game.board.id)
     .map(
-      (b) =>
-        `<option value="${escapeHtml(b.id)}" ${b.id === game.board.id ? "selected" : ""}>${escapeHtml(b.name)} (${escapeHtml(b.difficulty)}, ${b.checkpoint_count} CP)</option>`,
+      (s) =>
+        `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (Saved Locally, ${s.checkpoint_count} CP)</option>`,
     )
     .join("");
+  const boardOptions =
+    game.available_boards
+      .map(
+        (b) =>
+          `<option value="${escapeHtml(b.id)}" ${b.id === game.board.id ? "selected" : ""}>${escapeHtml(b.name)} (${escapeHtml(b.difficulty)}, ${b.checkpoint_count} CP)</option>`,
+      )
+      .join("") + localLobbyOptions;
 
   return `
     <div class="lobby-layout">
@@ -2939,7 +3003,10 @@ function bindEvents(): void {
     if (!target) return;
     if (target.dataset.action === "lobby-board" && state.session) {
       const boardId = target.value;
-      void runGameAction((s) => defaultApi.setBoard(s.code, s.token, boardId), "Arena updated.");
+      void runGameAction(async (s) => {
+        const resolved = await resolvePlayableBoardId(boardId);
+        return defaultApi.setBoard(s.code, s.token, resolved);
+      }, "Arena updated.");
     } else if (target.dataset.action === "toggle-start-sabotage") {
       state.startSabotage = (target as HTMLInputElement).checked;
     } else if (target.dataset.action === "toggle-lobby-sabotage" && state.session && state.game) {
@@ -3057,11 +3124,146 @@ function bindEvents(): void {
         break;
       }
       case "maps-tab": {
-        const tab = btn.dataset.tab === "editor" ? "editor" : "browse";
+        const rawTab = btn.dataset.tab;
+        const tab: MapsTab =
+          rawTab === "editor" || rawTab === "saved" ? rawTab : "browse";
         state.mapsTab = tab;
         state.mapsError = null;
         state.mapsNotice = null;
         if (tab === "browse") void fetchCustomMaps();
+        render();
+        break;
+      }
+      case "maps-save-local": {
+        const mapId = btn.dataset.mapId;
+        const found = state.customMaps.find((m) => m.id === mapId);
+        if (!found) break;
+        try {
+          const decoded = decodeCustomMapString(found.export_string);
+          const { maps, saved } = upsertSavedLocalMap(state.savedMaps, decoded, null);
+          state.savedMaps = maps;
+          persistSavedLocalMaps(state.savedMaps);
+          state.mapsNotice = `Saved "${saved.name}" locally in this browser!`;
+          state.mapsError = null;
+          showToast(`Saved "${saved.name}" locally.`, "success");
+          render();
+        } catch (err) {
+          state.mapsError = formatError(err);
+          render();
+        }
+        break;
+      }
+      case "local-new":
+        state.editorMap = createStarterCustomMap();
+        state.editorLocalId = null;
+        state.editorString = "";
+        state.mapsTab = "editor";
+        state.mapsError = null;
+        state.mapsNotice = null;
+        render();
+        break;
+      case "local-import-string": {
+        const input = root.querySelector<HTMLInputElement>("#local-import-input");
+        const raw = (input?.value ?? "").trim();
+        if (!raw) {
+          state.mapsError = "Paste a GOATMAP1: string to save locally.";
+          render();
+          break;
+        }
+        try {
+          const decoded = decodeCustomMapString(raw);
+          const { maps, saved } = upsertSavedLocalMap(state.savedMaps, decoded, null);
+          state.savedMaps = maps;
+          persistSavedLocalMaps(state.savedMaps);
+          state.mapsNotice = `Saved "${saved.name}" locally!`;
+          state.mapsError = null;
+          showToast(`Saved "${saved.name}" locally.`, "success");
+        } catch (err) {
+          state.mapsError = formatError(err);
+        }
+        render();
+        break;
+      }
+      case "local-edit": {
+        const localId = btn.dataset.localId;
+        const found = state.savedMaps.find((m) => m.id === localId);
+        if (!found) break;
+        try {
+          state.editorMap = decodeCustomMapString(found.export_string);
+          state.editorString = found.export_string;
+          state.editorLocalId = found.id;
+          state.mapsTab = "editor";
+          state.mapsNotice = `Editing local save "${found.name}".`;
+          state.mapsError = null;
+        } catch (err) {
+          state.mapsError = formatError(err);
+        }
+        render();
+        break;
+      }
+      case "local-copy-string": {
+        const localId = btn.dataset.localId;
+        const found = state.savedMaps.find((m) => m.id === localId);
+        if (found) {
+          copyText(found.export_string, `Copied share string for "${found.name}"!`, found.export_string);
+        }
+        break;
+      }
+      case "local-play": {
+        const localId = btn.dataset.localId;
+        const found = state.savedMaps.find((m) => m.id === localId);
+        if (!found) break;
+        if (!isSavedLocalMapPlayable(found)) {
+          state.mapsError = `"${found.name}" is an incomplete draft. Finish editing it before playing.`;
+          render();
+          break;
+        }
+        state.selectedBoardId = found.id;
+        navigateLanding("start");
+        break;
+      }
+      case "local-delete": {
+        const localId = btn.dataset.localId;
+        if (!localId) break;
+        const found = state.savedMaps.find((m) => m.id === localId);
+        state.savedMaps = deleteSavedLocalMap(state.savedMaps, localId);
+        persistSavedLocalMaps(state.savedMaps);
+        if (state.editorLocalId === localId) state.editorLocalId = null;
+        if (state.selectedBoardId === localId) state.selectedBoardId = "assembly_line";
+        state.mapsNotice = found ? `Deleted "${found.name}" from local storage.` : "Deleted local map.";
+        state.mapsError = null;
+        render();
+        break;
+      }
+      case "ed-save-local": {
+        const { maps, saved } = upsertSavedLocalMap(state.savedMaps, state.editorMap, state.editorLocalId);
+        state.savedMaps = maps;
+        state.editorLocalId = saved.id;
+        state.editorString = saved.export_string;
+        const ok = persistSavedLocalMaps(state.savedMaps);
+        if (ok) {
+          state.mapsNotice = `Saved "${saved.name}" locally in this browser.`;
+          state.mapsError = null;
+          showToast(`Saved "${saved.name}" locally.`, "success");
+        } else {
+          state.mapsError = "Could not write to localStorage (storage may be full or blocked).";
+        }
+        render();
+        break;
+      }
+      case "ed-save-local-copy": {
+        const { maps, saved } = upsertSavedLocalMap(state.savedMaps, state.editorMap, null);
+        state.savedMaps = maps;
+        state.editorLocalId = saved.id;
+        state.editorString = saved.export_string;
+        const ok = persistSavedLocalMaps(state.savedMaps);
+        if (ok) {
+          state.mapsNotice = `Saved new local copy "${saved.name}".`;
+          state.mapsError = null;
+          showToast(`Saved copy "${saved.name}" locally.`, "success");
+        } else {
+          state.mapsError = "Could not write to localStorage (storage may be full or blocked).";
+        }
         render();
         break;
       }
@@ -3121,6 +3323,7 @@ function bindEvents(): void {
           const decoded = decodeCustomMapString(found.export_string);
           state.editorMap = { ...decoded, name: `${decoded.name.slice(0, 32)} Remix` };
           state.editorString = found.export_string;
+          state.editorLocalId = null;
           state.mapsTab = "editor";
           state.mapsNotice = `Loaded "${found.name}" into the Map Editor.`;
           state.mapsError = null;
@@ -3200,6 +3403,7 @@ function bindEvents(): void {
       }
       case "ed-reset":
         state.editorMap = createStarterCustomMap(state.editorMap.width, state.editorMap.height);
+        state.editorLocalId = null;
         state.mapsNotice = "Reset editor to starter template.";
         state.mapsError = null;
         render();
@@ -3217,6 +3421,7 @@ function bindEvents(): void {
         try {
           state.editorMap = decodeCustomMapString(raw);
           state.editorString = raw;
+          state.editorLocalId = null;
           state.mapsNotice = `Loaded "${state.editorMap.name}" into editor.`;
           state.mapsError = null;
         } catch (err) {

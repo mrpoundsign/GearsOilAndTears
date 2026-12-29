@@ -3821,6 +3821,8 @@ body.obs-mode .board-svg-wrap svg {
 
 .maps-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
   gap: 0.35rem;
 }
 
@@ -4108,6 +4110,32 @@ body.obs-mode .board-svg-wrap svg {
 .ed-publish-btn {
   inline-size: 100%;
   min-block-size: 46px;
+}
+
+.ed-local-save-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ed-local-save-row .btn {
+  flex: 1 1 0;
+}
+
+.map-local-badge {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  color: #a7f3d0;
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.map-draft-badge {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
 }
 
 .maps-editor-canvas {
