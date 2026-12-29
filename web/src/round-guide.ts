@@ -1,0 +1,479 @@
+import { renderTileLegendSvg } from "./svg-board";
+import { FAULT_CARDS_INFO, escapeHtml, type GamePhase, type SubStepKind, type TileKind } from "./types";
+
+export interface RailSubStep {
+  id: string;
+  code: string;
+  label: string;
+  description: string;
+}
+
+export const ACTIVATION_SUB_STEPS: readonly RailSubStep[] = [
+  {
+    id: "priority",
+    code: "2.1",
+    label: "Priority",
+    description: "Rank active robots by distance to the Priority Antenna (tie-break clockwise from its facing).",
+  },
+  {
+    id: "card",
+    code: "2.2",
+    label: "Cards",
+    description: "In priority order, each active robot executes its programmed card (or Fault card) for this register.",
+  },
+  {
+    id: "conveyor",
+    code: "2.3",
+    label: "Conveyors",
+    description: "Express conveyors move twice (first alone, then with all conveyors). Curves rotate robots; collisions cancel.",
+  },
+  {
+    id: "push_panel",
+    code: "2.4",
+    label: "Pushers",
+    description: "Push panels matching the current register number shove occupying robots 1 tile (walls and pushes apply).",
+  },
+  {
+    id: "gear",
+    code: "2.5",
+    label: "Gears",
+    description: "Clockwise gears rotate robots 90° right; counter-clockwise gears rotate 90° left.",
+  },
+  {
+    id: "laser",
+    code: "2.6",
+    label: "Lasers",
+    description: "Board lasers fire first (stopped by walls or first robot), then every active robot fires forward.",
+  },
+  {
+    id: "energy_checkpoint",
+    code: "2.7",
+    label: "Checkpoints",
+    description: "Gain +1 Energy on Energy pads. Advance your checkpoint badge when ending a register on your next number.",
+  },
+];
+
+export function mapSubStepToRailId(subStep: SubStepKind | null | undefined): string | null {
+  if (!subStep) return null;
+  switch (subStep) {
+    case "priority":
+      return "priority";
+    case "card_reveal":
+    case "card":
+    case "fall_off":
+      return "card";
+    case "express_conveyor":
+    case "all_conveyor":
+      return "conveyor";
+    case "push_panel":
+      return "push_panel";
+    case "gear":
+      return "gear";
+    case "board_laser":
+    case "robot_laser":
+      return "laser";
+    case "energy_checkpoint":
+      return "energy_checkpoint";
+    case "cleanup":
+      return "cleanup";
+  }
+}
+
+export function getSubStepLabel(subStep: SubStepKind | null | undefined): string {
+  switch (subStep) {
+    case "priority":
+      return "2.1 Priority";
+    case "card_reveal":
+      return "2.2 Reveal Card";
+    case "card":
+      return "2.2 Execute Card";
+    case "fall_off":
+      return "Hazard Fall";
+    case "express_conveyor":
+      return "2.3a Express Conveyors";
+    case "all_conveyor":
+      return "2.3b All Conveyors";
+    case "push_panel":
+      return "2.4 Push Panels";
+    case "gear":
+      return "2.5 Gears";
+    case "board_laser":
+      return "2.6a Board Lasers";
+    case "robot_laser":
+      return "2.6b Robot Lasers";
+    case "energy_checkpoint":
+      return "2.7 Energy & Checkpoints";
+    case "cleanup":
+      return "3 Cleanup";
+    default:
+      return "1 Programming";
+  }
+}
+
+export interface RoundRailOptions {
+  phase: GamePhase | "landing";
+  activeSubStep?: SubStepKind | null;
+  activeRegister?: number;
+  isPlayingBack?: boolean;
+}
+
+export function renderRoundRailHtml(opts: RoundRailOptions): string {
+  const railId = opts.isPlayingBack ? mapSubStepToRailId(opts.activeSubStep) : null;
+  const activeReg = opts.isPlayingBack && opts.activeRegister ? opts.activeRegister : 0;
+
+  const isPhase1Active =
+    (opts.phase === "programming" && !opts.isPlayingBack) || opts.phase === "lobby" || opts.phase === "landing";
+  const isPhase2Active = opts.isPlayingBack && railId !== null && railId !== "cleanup";
+  const isPhase3Active = opts.isPlayingBack && railId === "cleanup";
+
+  const activeIdx = ACTIVATION_SUB_STEPS.findIndex((s) => s.id === railId);
+
+  const subStepMarkup = ACTIVATION_SUB_STEPS.map((step, idx) => {
+    const cls = ["rail-step"];
+    if (isPhase2Active && step.id === railId) cls.push("active");
+    else if (isPhase2Active && activeIdx >= 0 && idx < activeIdx) cls.push("done");
+    return `<span class="${cls.join(" ")}" title="${escapeHtml(step.description)}">${escapeHtml(step.code)} ${escapeHtml(step.label)}</span>`;
+  }).join("");
+
+  const regPips = [1, 2, 3, 4, 5]
+    .map((r) => {
+      const cls = ["reg-pip"];
+      if (isPhase2Active && r === activeReg) cls.push("active");
+      else if (isPhase2Active && activeReg > r) cls.push("done");
+      else if (isPhase3Active) cls.push("done");
+      return `<span class="${cls.join(" ")}" aria-label="Register ${r}">R${r}</span>`;
+    })
+    .join("");
+
+  return [
+    `<nav class="round-rail" aria-label="Round order progression">`,
+    `<span class="rail-phase ${isPhase1Active ? "active" : ""}">1. Programming</span>`,
+    `<span class="rail-arrow" aria-hidden="true">→</span>`,
+    `<div class="rail-group">`,
+    `<span class="rail-group-label">2. Activation</span>`,
+    `<span class="rail-reg-badges">${regPips}</span>`,
+    subStepMarkup,
+    `</div>`,
+    `<span class="rail-arrow" aria-hidden="true">→</span>`,
+    `<span class="rail-phase ${isPhase3Active ? "active-amber" : ""}">3. Cleanup</span>`,
+    `</nav>`,
+  ].join("");
+}
+
+interface LegendEntry {
+  kind: TileKind;
+  name: string;
+  desc: string;
+}
+
+const TILE_LEGEND: readonly LegendEntry[] = [
+  { kind: "floor", name: "Factory Floor", desc: "Safe riveted steel decking." },
+  { kind: "pit", name: "Pit Hazard", desc: "Entering triggers an immediate Reboot." },
+  { kind: "conveyor", name: "Conveyor Belt", desc: "Moves 1 tile during sub-step 2.3b." },
+  { kind: "express_conveyor", name: "Express Belt", desc: "Moves 2 tiles total (2.3a + 2.3b)." },
+  { kind: "gear_cw", name: "CW Gear", desc: "Rotates robot 90° clockwise (2.5)." },
+  { kind: "gear_ccw", name: "CCW Gear", desc: "Rotates robot 90° counter-clockwise (2.5)." },
+  { kind: "push_panel", name: "Push Panel", desc: "Pushes on listed register numbers (2.4)." },
+  { kind: "energy", name: "Energy Pad", desc: "Gain +1 Energy when ending a register here." },
+  { kind: "reboot", name: "Reboot Pad", desc: "Recovery spot after a pit, wall exit, or Reboot Fault." },
+  { kind: "antenna", name: "Priority Antenna", desc: "Measures turn order distance & tie-break." },
+  { kind: "spawn", name: "Spawn Bay", desc: "Starting dock numbered 1 through 6." },
+  { kind: "checkpoint", name: "Checkpoint", desc: "Touch 1 → 2 → 3 → ... in order to win." },
+];
+
+export interface RoundLegendStep {
+  id: string;
+  code: string;
+  label: string;
+  caption: string;
+  iconSvg: string;
+}
+
+function renderLegendCustomIcon(kind: "programming" | "card" | "board_laser" | "robot_laser" | "cleanup"): string {
+  switch (kind) {
+    case "programming":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#101a28" stroke="#38bdf8" stroke-width="1.5"/>
+        <rect x="5" y="7" width="4" height="14" rx="1" fill="#0ea5e9"/>
+        <rect x="10.5" y="7" width="4" height="14" rx="1" fill="#38bdf8"/>
+        <rect x="16" y="7" width="4" height="14" rx="1" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1"/>
+        <rect x="21.5" y="10" width="2" height="8" rx="1" fill="#64748b"/>
+      </svg>`;
+    case "card":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+        <rect x="5" y="2" width="18" height="24" rx="4" fill="#12263d" stroke="#38bdf8" stroke-width="1.6"/>
+        <polygon points="14,7 20,15 16,15 16,21 12,21 12,15 8,15" fill="#7dd3fc"/>
+      </svg>`;
+    case "board_laser":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#1a1016" stroke="#ef4444" stroke-width="1.4"/>
+        <rect x="2" y="8" width="6" height="12" rx="1" fill="#eab308"/>
+        <polygon points="8,11 12,14 8,17" fill="#ef4444"/>
+        <line x1="11" y1="14" x2="25" y2="14" stroke="#ef4444" stroke-width="4" stroke-linecap="round" opacity="0.5"/>
+        <line x1="11" y1="14" x2="25" y2="14" stroke="#fef2f2" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>`;
+    case "robot_laser":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#0f1826" stroke="#38bdf8" stroke-width="1.4"/>
+        <polygon points="11,9 14,14 11,19 5,19 5,9" fill="#0ea5e9" stroke="#bae6fd" stroke-width="1"/>
+        <line x1="14" y1="14" x2="25" y2="14" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" opacity="0.5"/>
+        <line x1="14" y1="14" x2="25" y2="14" stroke="#f0f9ff" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>`;
+    case "cleanup":
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="5" fill="#181f2b" stroke="#f59e0b" stroke-width="1.4"/>
+        <path d="M 8 13 A 6 6 0 1 1 10 18.5" fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round"/>
+        <polygon points="6.5,11.5 11.5,12.5 8,16.5" fill="#f59e0b"/>
+      </svg>`;
+  }
+}
+
+export const ROUND_LEGEND_STEPS: readonly RoundLegendStep[] = [
+  {
+    id: "programming",
+    code: "1",
+    label: "Programming",
+    caption: "Slot 5 cards & lock",
+    iconSvg: renderLegendCustomIcon("programming"),
+  },
+  {
+    id: "priority",
+    code: "2.1",
+    label: "Priority",
+    caption: "Closest to antenna acts first",
+    iconSvg: renderTileLegendSvg("antenna", 26),
+  },
+  {
+    id: "card",
+    code: "2.2",
+    label: "Cards",
+    caption: "Reveal & run register move",
+    iconSvg: renderLegendCustomIcon("card"),
+  },
+  {
+    id: "express_conveyor",
+    code: "2.3a",
+    label: "Express Belts",
+    caption: "Blue belts move 1 tile",
+    iconSvg: renderTileLegendSvg("express_conveyor", 26),
+  },
+  {
+    id: "all_conveyor",
+    code: "2.3b",
+    label: "All Belts",
+    caption: "All belts move 1 & rotate",
+    iconSvg: renderTileLegendSvg("conveyor", 26),
+  },
+  {
+    id: "push_panel",
+    code: "2.4",
+    label: "Push Panels",
+    caption: "Shove on active register",
+    iconSvg: renderTileLegendSvg("push_panel", 26),
+  },
+  {
+    id: "gear",
+    code: "2.5",
+    label: "Gears",
+    caption: "Rotate 90° CW / CCW",
+    iconSvg: renderTileLegendSvg("gear_cw", 26),
+  },
+  {
+    id: "board_laser",
+    code: "2.6a",
+    label: "Board Lasers",
+    caption: "Wall emitters fire across lane",
+    iconSvg: renderLegendCustomIcon("board_laser"),
+  },
+  {
+    id: "robot_laser",
+    code: "2.6b",
+    label: "Robot Lasers",
+    caption: "Active bots fire forward",
+    iconSvg: renderLegendCustomIcon("robot_laser"),
+  },
+  {
+    id: "energy_checkpoint",
+    code: "2.7",
+    label: "Energy & CP",
+    caption: "Charge +1E & tag checkpoint",
+    iconSvg: renderTileLegendSvg("checkpoint", 26),
+  },
+  {
+    id: "cleanup",
+    code: "3",
+    label: "Cleanup",
+    caption: "Discard, reboot & deal",
+    iconSvg: renderLegendCustomIcon("cleanup"),
+  },
+];
+
+function mapSubStepToLegendId(subStep: SubStepKind | null | undefined): string | null {
+  if (!subStep) return null;
+  switch (subStep) {
+    case "priority":
+      return "priority";
+    case "card_reveal":
+    case "card":
+    case "fall_off":
+      return "card";
+    case "express_conveyor":
+      return "express_conveyor";
+    case "all_conveyor":
+      return "all_conveyor";
+    case "push_panel":
+      return "push_panel";
+    case "gear":
+      return "gear";
+    case "board_laser":
+      return "board_laser";
+    case "robot_laser":
+      return "robot_laser";
+    case "energy_checkpoint":
+      return "energy_checkpoint";
+    case "cleanup":
+      return "cleanup";
+  }
+}
+
+export function renderRoundOrderLegendHtml(opts: RoundRailOptions): string {
+  const legendId = opts.isPlayingBack
+    ? mapSubStepToLegendId(opts.activeSubStep)
+    : opts.phase === "programming"
+      ? "programming"
+      : null;
+
+  const activeIdx = legendId ? ROUND_LEGEND_STEPS.findIndex((s) => s.id === legendId) : -1;
+  const activeReg = opts.isPlayingBack && opts.activeRegister ? opts.activeRegister : 0;
+
+  let phaseLabel = "Overview";
+  let badgeClass = "tag";
+  if (opts.isPlayingBack && legendId === "cleanup") {
+    phaseLabel = "Cleanup";
+    badgeClass = "tag tag-host";
+  } else if (opts.isPlayingBack && activeReg > 0) {
+    phaseLabel = "Activation";
+    badgeClass = "tag tag-host";
+  } else if (opts.phase === "programming") {
+    phaseLabel = "Programming";
+    badgeClass = "tag tag-you";
+  } else if (opts.phase === "finished") {
+    phaseLabel = "Finished";
+    badgeClass = "tag tag-locked";
+  }
+
+  const regPipsHtml = [1, 2, 3, 4, 5]
+    .map((r) => {
+      const cls = ["legend-reg-pip"];
+      if (opts.isPlayingBack && legendId === "cleanup") {
+        cls.push("is-done");
+      } else if (opts.isPlayingBack && activeReg > 0) {
+        if (r === activeReg) cls.push("is-active");
+        else if (r < activeReg) cls.push("is-done");
+      }
+      return `<span class="${cls.join(" ")}" aria-label="Register ${r}">R${r}</span>`;
+    })
+    .join("");
+
+  const itemsHtml = ROUND_LEGEND_STEPS.map((step, idx) => {
+    const cls = ["round-legend-item"];
+    if (idx === activeIdx) cls.push("is-active");
+    else if (opts.isPlayingBack && activeIdx > 0 && idx > 0 && idx < activeIdx) cls.push("is-done");
+    else if (opts.isPlayingBack && legendId === "cleanup" && idx < activeIdx) cls.push("is-done");
+    const compactIcon = step.iconSvg.replace(/width="26" height="26"/g, 'width="24" height="24"');
+    return `<li class="${cls.join(" ")}">
+      <div class="round-legend-icon">${compactIcon}</div>
+      <div class="round-legend-body">
+        <div class="round-legend-head">
+          <span class="round-legend-code">${escapeHtml(step.code)}</span>
+          <strong class="round-legend-title">${escapeHtml(step.label)}</strong>
+        </div>
+        <span class="round-legend-desc">${escapeHtml(step.caption)}</span>
+      </div>
+    </li>`;
+  }).join("");
+
+  return `<section class="panel round-legend-panel" aria-label="Round order legend">
+    <div class="legend-reg-header">
+      <span class="legend-reg-label">Registers</span>
+      <span class="${badgeClass}">${escapeHtml(phaseLabel)}</span>
+    </div>
+    <div class="legend-reg-bar" role="group" aria-label="Active register">${regPipsHtml}</div>
+    <div class="panel-header legend-order-header">
+      <h2 class="panel-title">Round Order</h2>
+    </div>
+    <ol class="round-legend-list">${itemsHtml}</ol>
+  </section>`;
+}
+
+export function renderRulesDialogBodyHtml(): string {
+  const legendMarkup = TILE_LEGEND.map(
+    (entry) =>
+      `<div class="legend-item">
+        <div class="legend-swatch">${renderTileLegendSvg(entry.kind, 40)}</div>
+        <div><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.desc)}</span></div>
+      </div>`,
+  ).join("");
+
+  const faultMarkup = FAULT_CARDS_INFO.map(
+    (f) =>
+      `<article class="rule-card fault-card">
+        <h4>${escapeHtml(f.name)}</h4>
+        <p>${escapeHtml(f.description)}</p>
+      </article>`,
+  ).join("");
+
+  const subStepList = ACTIVATION_SUB_STEPS.map(
+    (s) => `<li><strong>${escapeHtml(s.code)} ${escapeHtml(s.label)}:</strong> ${escapeHtml(s.description)}</li>`,
+  ).join("");
+
+  return [
+    `<section class="rules-section">
+      <h3>Round Order Progression</h3>
+      <ol class="rules-steps">
+        <li><strong>Phase 1 — Programming:</strong> Draw up to 9 cards from your personal deck (reshuffling your discard pile when empty). Slot 5 cards into Registers R1–R5 and click <em>Lock Program</em>. Optional Energy actions may be used before locking.</li>
+        <li><strong>Phase 2 — Activation (Repeat for Registers R1 through R5):</strong>
+          <ol class="rules-steps">${subStepList}</ol>
+        </li>
+        <li><strong>Phase 3 — Cleanup:</strong> Discard executed registers and unplayed hand cards, clear Reboot status, increment the round counter, and deal fresh hands for the next round.</li>
+      </ol>
+    </section>`,
+
+    `<section class="rules-section">
+      <h3>Key Systems &amp; Tie-Breakers</h3>
+      <div class="rules-grid">
+        <article class="rule-card">
+          <h4>Priority Antenna &amp; Move Order</h4>
+          <p>Robots closer to the Priority Antenna (Manhattan distance) act first. Exact ties break clockwise from its facing. Numbered badges (<strong>#1</strong> gold, #2, #3…) show exact move order on the board and pilot cards.</p>
+        </article>
+        <article class="rule-card">
+          <h4>Walls &amp; Chain Pushing</h4>
+          <p>Moving into a wall on either the exit edge or entry edge blocks movement. Moving into another robot pushes it 1 tile forward if the path behind it is clear of walls.</p>
+        </article>
+        <article class="rule-card">
+          <h4>Reboot Rules</h4>
+          <p>Entering a pit, leaving the board, or resolving a Reboot Fault immediately moves your robot to the Reboot Pad (pushing any occupant), faces the pad direction, clears remaining registers this round, and draws 2 Fault cards from the Fault Supply.</p>
+        </article>
+        <article class="rule-card">
+          <h4>Mandatory Faults &amp; Energy</h4>
+          <p>Any Fault cards in your hand <strong>must be slotted</strong> into your 5 registers (up to 5). Use <strong>Purge Fault (1E)</strong> to return any Fault card to the Fault Supply before locking, or <strong>Overclock Draw (2E)</strong> for 1 extra card.</p>
+        </article>
+        <article class="rule-card">
+          <h4>Sabotage Mode (Optional)</h4>
+          <p>When enabled in the lobby, spend Energy during Programming to inject Fault cards directly into an opponent's discard pile: <strong>Short Circuit (2E)</strong>, <strong>Feedback Loop (2E)</strong>, or <strong>Reboot Fault (3E)</strong>.</p>
+        </article>
+      </div>
+    </section>`,
+
+    `<section class="rules-section">
+      <h3>Fault Cards (42-Card Mixed Fault Supply)</h3>
+      <p style="font-size:0.84rem;color:var(--ink-secondary);margin-block-end:0.65rem;">The shared Fault Supply contains <strong>30 Glitch · 5 Short Circuit · 4 Feedback Loop · 3 Reboot Fault</strong> cards shuffled together. Laser hits and reboots draw directly from this supply.</p>
+      <div class="rules-grid">${faultMarkup}</div>
+    </section>`,
+
+    `<section class="rules-section">
+      <h3>Arena Tile Legend</h3>
+      <div class="legend-grid">${legendMarkup}</div>
+    </section>`,
+  ].join("");
+}

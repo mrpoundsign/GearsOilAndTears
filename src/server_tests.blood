@@ -1,0 +1,1058 @@
+namespace goat
+
+priv fn first_five_ids(hand: Vec<CardView>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..5 {
+        out.push(hand[i].id)
+    }
+    out
+}
+
+priv fn test_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+}
+
+test "health, boards, and static assets over Call.Loopback" {
+    provide { std.sys.MemFs(), ArenaApp.Test(1001), http.Call.Loopback } {
+        std.sys.Fs.make_dir_all("web/dist")?
+        std.sys.write_text("web/dist/index.html", "<!DOCTYPE html><h1>GOAT</h1>")?
+        std.sys.write_text("web/dist/app.js", "console.log('ok');")?
+        std.sys.write_text("web/dist/styles.css", "body { color: white; }")?
+        std.sys.write_text("web/dist/favicon.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>")?
+
+        let r_health = http.Call.execute(http.ClientRequest.get("http://local.test/api/health"))?
+        assert(r_health.status == 200)
+        let h = r_health.json<HealthResponseView>()?
+        assert(h.ok)
+
+        let r_boards = http.Call.execute(http.ClientRequest.get("http://local.test/api/boards"))?
+        assert(r_boards.status == 200)
+        let bs = r_boards.json<BoardsResponseView>()?
+        assert(bs.boards.len() == 3)
+        assert(bs.boards[0].id == "assembly_line")
+
+        let r_idx = http.Call.execute(http.ClientRequest.get("http://local.test/"))?
+        assert(r_idx.status == 200)
+        assert(r_idx.header("content-type") == .Some("text/html; charset=utf-8"))
+        assert(r_idx.text()?.contains("GOAT"))
+
+        let r_js = http.Call.execute(http.ClientRequest.get("http://local.test/app.js"))?
+        assert(r_js.status == 200)
+        assert(r_js.header("content-type") == .Some("application/javascript; charset=utf-8"))
+        assert(r_js.header("cache-control") == .Some("no-cache, must-revalidate"))
+
+        let r_css = http.Call.execute(http.ClientRequest.get("http://local.test/styles.css"))?
+        assert(r_css.status == 200)
+        assert(r_css.header("content-type") == .Some("text/css; charset=utf-8"))
+        assert(r_css.header("cache-control") == .Some("no-cache, must-revalidate"))
+
+        let r_svg = http.Call.execute(http.ClientRequest.get("http://local.test/favicon.svg"))?
+        assert(r_svg.status == 200)
+        assert(r_svg.header("content-type") == .Some("image/svg+xml"))
+    }
+}
+
+test "full multiplayer flow over Call.Loopback hides hands and resolves round" {
+    provide { std.sys.MemFs(), ArenaApp.Test(2025), http.Call.Loopback } {
+        // 1. Create room as Alice
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "Alice", board_id: "assembly_line" })
+        )?
+        assert(r_create.status == 201)
+        let alice = r_create.json<JoinResponseView>()?
+        assert(alice.code.len() == 5)
+        assert(alice.player_id == 1)
+        assert(alice.state.phase == "lobby")
+        assert(alice.state.players.len() == 1)
+
+        let code = alice.code
+        let alice_tok = alice.token
+
+        // 2. Bob joins using lowercase join code (server normalizes)
+        let lower_code = std.text.ascii_lower_str(code)
+        let r_join = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${lower_code}/join")
+                .with_json(JoinGameReq { player_name: "Bob" })
+        )?
+        assert(r_join.status == 200)
+        let bob = r_join.json<JoinResponseView>()?
+        assert(bob.code == code)
+        assert(bob.player_id == 2)
+        assert(bob.state.players.len() == 2)
+        let bob_tok = bob.token
+
+        // 3. Add a bot (host only)
+        let r_bot_fail = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: bob_tok.clone(), action: "add" })
+        )?
+        assert(r_bot_fail.status == 403)
+
+        let r_bot = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: alice_tok.clone(), action: "add" })
+        )?
+        assert(r_bot.status == 200)
+        let v_bot = r_bot.json<ClientGameView>()?
+        assert(v_bot.players.len() == 3)
+
+        // 4. Switch board
+        let r_board = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/board")
+                .with_json(BoardReq { token: alice_tok.clone(), board_id: "crossfire_foundry" })
+        )?
+        assert(r_board.status == 200)
+        let v_board = r_board.json<ClientGameView>()?
+        assert(v_board.board.id == "crossfire_foundry")
+
+        // 5. Start game
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: alice_tok.clone() })
+        )?
+        assert(r_start.status == 200)
+        let v_start = r_start.json<ClientGameView>()?
+        assert(v_start.phase == "programming")
+        assert(v_start.round == 1)
+        assert(v_start.hand.len() == 9)
+        // crossfire_foundry spawn pads face East into the arena floor
+        assert(v_start.players[0].dir == "E")
+
+        // 6. Fetch Bob's state via header AND Alice's via query param; verify hand isolation
+        let r_bob_state = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/state?player_id=2")
+                .with_header("X-Player-Token", bob_tok)?
+        )?
+        assert(r_bob_state.status == 200)
+        let bob_view = r_bob_state.json<ClientGameView>()?
+        assert(bob_view.self_id == 2)
+        assert(bob_view.hand.len() == 9)
+        // Hands must contain distinct card IDs
+        let alice_first_id = v_start.hand[0].id
+        for i in 0..bob_view.hand.len() {
+            assert(bob_view.hand[i].id != alice_first_id)
+        }
+
+        // 7. Submit Alice's program (round should wait for Bob)
+        let alice_cards = first_five_ids(v_start.hand)
+        let r_p1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: alice_tok.clone(), card_ids: alice_cards })
+        )?
+        assert(r_p1.status == 200)
+        let v_p1 = r_p1.json<ClientGameView>()?
+        assert(v_p1.locked_program.len() == 5)
+        assert(v_p1.round == 1)
+
+        // Bob must NOT see Alice's locked_program
+        let r_bob_check = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/state?player_id=2&token=${bob_tok}")
+        )?
+        assert(r_bob_check.status == 200)
+        let bob_check = r_bob_check.json<ClientGameView>()?
+        assert(bob_check.locked_program.len() == 0)
+        assert(bob_check.players[0].locked)
+
+        // 8. Submit Bob's program -> triggers bot auto-programming + execute_round
+        let bob_cards = first_five_ids(bob_view.hand)
+        let r_p2 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: bob_tok.clone(), card_ids: bob_cards })
+        )?
+        assert(r_p2.status == 200)
+        let v_p2 = r_p2.json<ClientGameView>()?
+        assert(v_p2.last_round_num == 1)
+        assert(v_p2.last_round_events.len() > 0)
+        if v_p2.phase == "programming" {
+            assert(v_p2.round == 2)
+            assert(v_p2.hand.len() == 9)
+        }
+
+        // 9. Rematch before finished returns 409
+        if v_p2.phase != "finished" {
+            let r_rematch_early = http.Call.execute(
+                http.ClientRequest.post("http://local.test/api/games/${code}/rematch")
+                    .with_json(RematchReq { token: alice_tok.clone() })
+            )?
+            assert(r_rematch_early.status == 409)
+        }
+    }
+}
+
+test "error responses on bad code, invalid token, and invalid cards" {
+    provide { std.sys.MemFs(), ArenaApp.Test(3030), http.Call.Loopback } {
+        // Missing room
+        let r_404 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/ZZZZZ/join")
+                .with_json(JoinGameReq { player_name: "Ghost" })
+        )?
+        assert(r_404.status == 404)
+        let e_404 = r_404.json<ErrorResponseView>()?
+        assert(e_404.error.len() > 0)
+
+        // Malformed JSON
+        let r_bad_json = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json_body("{not valid json")
+        )?
+        assert(r_bad_json.status == 400)
+
+        // Create room + bot + start
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "Host", board_id: "assembly_line" })
+        )?
+        let host = r_create.json<JoinResponseView>()?
+        let code = host.code
+        let tok = host.token
+
+        // Start with only 1 player fails with 409
+        let r_few = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: tok.clone() })
+        )?
+        assert(r_few.status == 409)
+
+        let _ = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: tok.clone(), action: "add" })
+        )?
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: tok.clone() })
+        )?
+        let st = r_start.json<ClientGameView>()?
+
+        // Invalid token on state & program
+        let r_bad_tok_state = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/state?player_id=1&token=WRONG")
+        )?
+        assert(r_bad_tok_state.status == 403)
+
+        let r_bad_tok_prog = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: "WRONG", card_ids: first_five_ids(st.hand) })
+        )?
+        assert(r_bad_tok_prog.status == 403)
+
+        // Wrong count (3 cards)
+        let r_short = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: tok.clone(), card_ids: [st.hand[0].id, st.hand[1].id, st.hand[2].id] })
+        )?
+        assert(r_short.status == 400)
+
+        // Duplicate card ID
+        let dup_id = st.hand[0].id
+        let r_dup = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: tok.clone(), card_ids: [dup_id, dup_id, st.hand[1].id, st.hand[2].id, st.hand[3].id] })
+        )?
+        assert(r_dup.status == 400)
+
+        // Unknown card ID
+        let r_ghost = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: tok.clone(), card_ids: [99999, st.hand[1].id, st.hand[2].id, st.hand[3].id, st.hand[4].id] })
+        )?
+        assert(r_ghost.status == 400)
+    }
+}
+
+test "rematch resets finished room cleanly while preserving players" {
+    let store = RoomStore.new(777, test_sip_key())
+    let .Ok(host) = create_room(mut store, "Alice", "assembly_line") else {
+        assert(false)
+        return
+    }
+    let code = host.code
+    let tok = host.token
+    assert(manage_bots(mut store, code, tok, "add").is_ok())
+    assert(start_game(mut store, code, tok).is_ok())
+
+    // Mark room finished via store map to verify rematch cleanly resets state.
+    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+        assert(false)
+        return
+    }
+    store.rooms.with_value_mut(idx, { mut r =>
+        r.phase = "finished"
+        r.round = 4
+        r.winner_id = 1
+        r.winner_name = "Alice"
+        r.last_round_num = 4
+        r.players[0].faults_count = 3
+        r.players[0].robot.energy = 5
+        r.players[0].robot.next_checkpoint = 3
+    })
+
+    let .Ok(after) = rematch(mut store, code, tok) else {
+        assert(false)
+        return
+    }
+    assert(after.phase == "programming")
+    assert(after.round == 1)
+    assert(after.winner_id == -1)
+    assert(after.winner_name == "")
+    assert(after.last_round_num == 0)
+    assert(after.last_round_events.len() == 0)
+    assert(after.players.len() == 2)
+    assert(after.players[0].faults_count == 0)
+    assert(after.players[0].energy == 0)
+    assert(after.players[0].next_checkpoint == 1)
+    assert(after.players[0].dir == "N")
+    assert(after.hand.len() == 9)
+}
+
+test "stream mode big screen, VIP promotion, spectate isolation, and SPA aliases" {
+    provide { std.sys.MemFs(), ArenaApp.Test(4242), http.Call.Loopback } {
+        std.sys.Fs.make_dir_all("web/dist")?
+        std.sys.write_text("web/dist/index.html", "<!DOCTYPE html><h1>GOAT Stream</h1>")?
+
+        // SPA HTML route aliases
+        let r_join_page = http.Call.execute(http.ClientRequest.get("http://local.test/join"))?
+        assert(r_join_page.status == 200)
+        assert(r_join_page.header("content-type") == .Some("text/html; charset=utf-8"))
+        assert(r_join_page.text()?.contains("GOAT Stream"))
+
+        let r_stream_page = http.Call.execute(http.ClientRequest.get("http://local.test/stream"))?
+        assert(r_stream_page.status == 200)
+        assert(r_stream_page.header("content-type") == .Some("text/html; charset=utf-8"))
+
+        let r_start_page = http.Call.execute(http.ClientRequest.get("http://local.test/start"))?
+        assert(r_start_page.status == 200)
+        assert(r_start_page.header("content-type") == .Some("text/html; charset=utf-8"))
+        assert(r_start_page.text()?.contains("GOAT Stream"))
+
+        // Invalid mode returns 400
+        let r_bad_mode = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "", board_id: "assembly_line", mode: "bogus" })
+        )?
+        assert(r_bad_mode.status == 400)
+
+        // Create stream room with empty host_name
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "", board_id: "assembly_line", mode: "stream" })
+        )?
+        assert(r_create.status == 201)
+        let disp = r_create.json<JoinResponseView>()?
+        assert(disp.role == "display")
+        assert(disp.player_id == 0)
+        assert(disp.state.mode == "stream")
+        assert(disp.state.self_id == -1)
+        assert(disp.state.is_display_host)
+        assert(disp.state.players.len() == 0)
+        assert(disp.state.host_id == 0)
+
+        let code = disp.code
+        let disp_tok = disp.token
+
+        // Spectate without token -> is_display_host == false
+        let r_spec_anon = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/spectate")
+        )?
+        assert(r_spec_anon.status == 200)
+        let spec_anon = r_spec_anon.json<ClientGameView>()?
+        assert(spec_anon.self_id == -1)
+        assert(!spec_anon.is_display_host)
+        assert(spec_anon.hand.len() == 0)
+
+        // Spectate with display token -> is_display_host == true
+        let r_spec_host = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/spectate")
+                .with_header("X-Player-Token", disp_tok)?
+        )?
+        assert(r_spec_host.status == 200)
+        let spec_host = r_spec_host.json<ClientGameView>()?
+        assert(spec_host.self_id == -1)
+        assert(spec_host.is_display_host)
+
+        // GET /state with display token and NO player_id param
+        let r_state_disp = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/state")
+                .with_header("X-Player-Token", disp_tok)?
+        )?
+        assert(r_state_disp.status == 200)
+        let state_disp = r_state_disp.json<ClientGameView>()?
+        assert(state_disp.self_id == -1)
+        assert(state_disp.is_display_host)
+
+        // First phone join becomes VIP (host_id == phone1.player_id)
+        let r_p1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/join")
+                .with_json(JoinGameReq { player_name: "Phone1" })
+        )?
+        assert(r_p1.status == 200)
+        let p1 = r_p1.json<JoinResponseView>()?
+        assert(p1.role == "player")
+        assert(p1.state.mode == "stream")
+        assert(!p1.state.is_display_host)
+        assert(p1.state.host_id == p1.player_id)
+
+        // Second phone join is NOT VIP
+        let r_p2 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/join")
+                .with_json(JoinGameReq { player_name: "Phone2" })
+        )?
+        assert(r_p2.status == 200)
+        let p2 = r_p2.json<JoinResponseView>()?
+        assert(p2.state.host_id == p1.player_id)
+        assert(p2.player_id != p1.player_id)
+
+        // Non-VIP Phone2 cannot add bots or start (403)
+        let r_p2_bot = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: p2.token.clone(), action: "add" })
+        )?
+        assert(r_p2_bot.status == 403)
+
+        let r_p2_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: p2.token.clone() })
+        )?
+        assert(r_p2_start.status == 403)
+
+        // Display token can add a bot; VIP can switch board and start game
+        let r_disp_bot = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: disp_tok.clone(), action: "add" })
+        )?
+        assert(r_disp_bot.status == 200)
+        let v_bot = r_disp_bot.json<ClientGameView>()?
+        assert(v_bot.players.len() == 3)
+        assert(v_bot.is_display_host)
+
+        let r_vip_board = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/board")
+                .with_json(BoardReq { token: p1.token.clone(), board_id: "crossfire_foundry" })
+        )?
+        assert(r_vip_board.status == 200)
+        assert(r_vip_board.json<ClientGameView>()?.board.id == "crossfire_foundry")
+
+        let r_vip_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: p1.token.clone() })
+        )?
+        assert(r_vip_start.status == 200)
+        let v_started = r_vip_start.json<ClientGameView>()?
+        assert(v_started.phase == "programming")
+        assert(v_started.hand.len() == 9)
+
+        // Fetch Phone2's hand and lock both phones; verify /spectate never leaks private cards
+        let r_p2_state = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/state?player_id=${p2.player_id}")
+                .with_header("X-Player-Token", p2.token)?
+        )?
+        let p2_state = r_p2_state.json<ClientGameView>()?
+
+        let r_lock1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: p1.token.clone(), card_ids: first_five_ids(v_started.hand) })
+        )?
+        assert(r_lock1.status == 200)
+
+        let r_spec_mid = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/spectate")
+        )?
+        let spec_mid = r_spec_mid.json<ClientGameView>()?
+        assert(spec_mid.hand.len() == 0)
+        assert(spec_mid.locked_program.len() == 0)
+        assert(spec_mid.players[0].locked)
+
+        let r_lock2 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: p2.token.clone(), card_ids: first_five_ids(p2_state.hand) })
+        )?
+        assert(r_lock2.status == 200)
+
+        let r_spec_after = http.Call.execute(
+            http.ClientRequest.get("http://local.test/api/games/${code}/spectate?token=${disp_tok}")
+        )?
+        let spec_after = r_spec_after.json<ClientGameView>()?
+        assert(spec_after.is_display_host)
+        assert(spec_after.hand.len() == 0)
+        assert(spec_after.locked_program.len() == 0)
+        assert(spec_after.last_round_num == 1)
+        assert(spec_after.last_round_events.len() > 0)
+        if spec_after.phase == "programming" {
+            assert(spec_after.round == 2)
+        }
+    }
+}
+
+test "stream mode allows both display token and VIP token to trigger rematch" {
+    let store = RoomStore.new(5555, test_sip_key())
+    let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+        assert(false)
+        return
+    }
+    let code = disp.code
+    let disp_tok = disp.token
+    let .Ok(p1) = join_room(mut store, code, "VipPhone") else {
+        assert(false)
+        return
+    }
+    assert(manage_bots(mut store, code, p1.token, "add").is_ok())
+    assert(start_game(mut store, code, disp_tok).is_ok())
+
+    // Finish room and rematch using display token
+    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+        assert(false)
+        return
+    }
+    store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+    let .Ok(rm_disp) = rematch(mut store, code, disp_tok) else {
+        assert(false)
+        return
+    }
+    assert(rm_disp.phase == "programming")
+    assert(rm_disp.round == 1)
+    assert(rm_disp.is_display_host)
+    assert(rm_disp.self_id == -1)
+    assert(rm_disp.hand.len() == 0)
+
+    // Finish again and rematch using VIP phone token
+    store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+    let .Ok(rm_vip) = rematch(mut store, code, p1.token) else {
+        assert(false)
+        return
+    }
+    assert(rm_vip.phase == "programming")
+    assert(rm_vip.round == 1)
+    assert(!rm_vip.is_display_host)
+    assert(rm_vip.self_id == p1.player_id.to_i64())
+    assert(rm_vip.hand.len() == 9)
+}
+
+test "mandatory fault enforcement, purge glitch unlock, and turn_order ranks" {
+    let store = RoomStore.new(8888, test_sip_key())
+    let .Ok(disp) = create_room_with_mode(mut store, "", "assembly_line", "stream") else {
+        assert(false)
+        return
+    }
+    let code = disp.code
+    let disp_tok = disp.token
+    // In lobby, turn_order is 0
+    let .Ok(p1) = join_room(mut store, code, "Alice") else {
+        assert(false)
+        return
+    }
+    assert(p1.state.players[0].turn_order == 0)
+    assert(manage_bots(mut store, code, disp_tok, "add").is_ok())
+
+    let .Ok(started) = start_game(mut store, code, p1.token) else {
+        assert(false)
+        return
+    }
+    assert(started.players.len() == 2)
+
+    // Both /state and /spectate report 1-based turn_order ranks (1 and 2)
+    let .Ok(st_view) = get_client_view(store, code, p1.player_id, p1.token) else {
+        assert(false)
+        return
+    }
+    let .Ok(sp_view) = get_spectator_view(store, code, "") else {
+        assert(false)
+        return
+    }
+    let r0 = st_view.players[0].turn_order
+    let r1 = st_view.players[1].turn_order
+    assert((r0 == 1 && r1 == 2) || (r0 == 2 && r1 == 1))
+    assert(sp_view.players[0].turn_order == r0)
+    assert(sp_view.players[1].turn_order == r1)
+
+    // Inject 1 Glitch card into Alice's hand and give her 1 Energy
+    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+        assert(false)
+        return
+    }
+    let glitch_id: u64 = 9001
+    let non_fault_ids: Vec<u64> = []
+    store.rooms.with_value_mut(idx, { mut r =>
+        r.players[0].robot.energy = 1
+        r.players[0].hand[0] = Card { id: glitch_id, kind: .Glitch, priority: 100 }
+        r.players[0].faults_count = 1
+        for h in 1..6 {
+            non_fault_ids.push(r.players[0].hand[h].id)
+        }
+    })
+
+    // 1. Submitting 5 non-fault cards while holding a Glitch fails with 400
+    let r_missing = submit_program(mut store, code, p1.token, non_fault_ids)
+    assert(r_missing.is_err())
+    match r_missing {
+        .Err(err) => {
+            assert(room_error_status(err) == 400)
+            assert(room_error_message(err).contains("Fault"))
+        }
+        .Ok(_) => assert(false)
+    }
+
+    // 2. Purge the Glitch for 1 Energy -> now 5 non-fault cards succeed!
+    let .Ok(_) = spend_energy(mut store, code, p1.token, "purge_glitch", glitch_id, 0) else {
+        assert(false)
+        return
+    }
+    let .Ok(_) = submit_program(mut store, code, p1.token, non_fault_ids) else {
+        assert(false)
+        return
+    }
+
+    // 3. Test submitting WITH a Glitch included succeeds (fresh room)
+    let .Ok(h2) = create_room(mut store, "Bob", "assembly_line") else {
+        assert(false)
+        return
+    }
+    assert(manage_bots(mut store, h2.code, h2.token, "add").is_ok())
+    assert(start_game(mut store, h2.code, h2.token).is_ok())
+    let .Some(idx2) = store.rooms.index_of_str_opt(h2.code) else {
+        assert(false)
+        return
+    }
+    let with_glitch: Vec<u64> = []
+    store.rooms.with_value_mut(idx2, { mut r =>
+        r.players[0].hand[0] = Card { id: 9002, kind: .Glitch, priority: 100 }
+        r.players[0].faults_count = 1
+        for h in 0..5 {
+            with_glitch.push(r.players[0].hand[h].id)
+        }
+    })
+    assert(submit_program(mut store, h2.code, h2.token, with_glitch).is_ok())
+}
+
+test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_fault" {
+    provide { std.sys.MemFs(), ArenaApp.Test(9999), http.Call.Loopback } {
+        // 1. Create stream room with sabotage disabled initially
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "", board_id: "assembly_line", mode: "stream", sabotage_enabled: false })
+        )?
+        assert(r_create.status == 201)
+        let disp = r_create.json<JoinResponseView>()?
+        let code = disp.code
+        let disp_tok = disp.token
+        assert(!disp.state.sabotage_enabled)
+
+        // Two human phones join (p1 = VIP, p2 = non-VIP)
+        let r_p1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/join")
+                .with_json(JoinGameReq { player_name: "Attacker" })
+        )?
+        let p1 = r_p1.json<JoinResponseView>()?
+        let r_p2 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/join")
+                .with_json(JoinGameReq { player_name: "Target" })
+        )?
+        let p2 = r_p2.json<JoinResponseView>()?
+
+        // Non-VIP cannot toggle options (403)
+        let r_opt_403 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: p2.token.clone(), sabotage_enabled: true })
+        )?
+        assert(r_opt_403.status == 403)
+
+        // Display host enables Sabotage Mode (200)
+        let r_opt_on = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: disp_tok.clone(), sabotage_enabled: true })
+        )?
+        assert(r_opt_on.status == 200)
+        assert(r_opt_on.json<ClientGameView>()?.sabotage_enabled)
+
+        // VIP can toggle off and back on (200)
+        let r_opt_off = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: p1.token.clone(), sabotage_enabled: false })
+        )?
+        assert(r_opt_off.status == 200)
+        assert(!r_opt_off.json<ClientGameView>()?.sabotage_enabled)
+
+        // Start game while sabotage is disabled
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: p1.token.clone() })
+        )?
+        assert(r_start.status == 200)
+        let started = r_start.json<ClientGameView>()?
+        assert(started.fault_supply_count == 42)
+
+        // Post-start options change returns 409
+        let r_opt_409 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: disp_tok.clone(), sabotage_enabled: true })
+        )?
+        assert(r_opt_409.status == 409)
+
+        // Sabotage returns 400 when disabled
+        let r_sab_off = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/energy")
+                .with_json(EnergyReq { token: p1.token.clone(), action: "sabotage_short_circuit", card_id: 0, target_id: p2.player_id })
+        )?
+        assert(r_sab_off.status == 400)
+    }
+
+    // Direct store tests: sabotage enabled, self-target/energy checks, last_notice on /spectate, purge_fault, rematch reset to 42
+    let store = RoomStore.new(4321, test_sip_key())
+    let .Ok(disp) = create_room_with_options(mut store, "", "assembly_line", "stream", true) else {
+        assert(false)
+        return
+    }
+    let code = disp.code
+    let .Ok(p1) = join_room(mut store, code, "Alpha") else {
+        assert(false)
+        return
+    }
+    let .Ok(p2) = join_room(mut store, code, "Beta") else {
+        assert(false)
+        return
+    }
+    let .Ok(started) = start_game(mut store, code, disp.token) else {
+        assert(false)
+        return
+    }
+    assert(started.sabotage_enabled)
+    assert(started.fault_supply_count == 42)
+
+    // Insufficient energy -> 400
+    assert(spend_energy(mut store, code, p1.token, "sabotage_short_circuit", 0, p2.player_id).is_err())
+
+    // Give Alpha 6 Energy and put a ShortCircuit + RebootFault + Glitch into hand
+    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+        assert(false)
+        return
+    }
+    store.rooms.with_value_mut(idx, { mut r =>
+        r.players[0].robot.energy = 8
+        r.players[0].hand[0] = Card { id: 7001, kind: .ShortCircuit, priority: 0 }
+        r.players[0].hand[1] = Card { id: 7002, kind: .RebootFault, priority: 0 }
+        r.players[0].hand[2] = Card { id: 7003, kind: .Glitch, priority: 0 }
+    })
+
+    // Self-target -> 400
+    assert(spend_energy(mut store, code, p1.token, "sabotage_short_circuit", 0, p1.player_id).is_err())
+
+    // Valid sabotage -> 200, target faults_count increments, last_notice visible on /spectate
+    let .Ok(after_sab) = spend_energy(mut store, code, p1.token, "sabotage_short_circuit", 0, p2.player_id) else {
+        assert(false)
+        return
+    }
+    assert(after_sab.players[1].faults_count == 1)
+    assert(after_sab.last_notice.contains("Short Circuit"))
+
+    let .Ok(sp) = get_spectator_view(store, code, "") else {
+        assert(false)
+        return
+    }
+    assert(sp.last_notice.contains("Short Circuit"))
+
+    // purge_fault works for ShortCircuit, RebootFault, and Glitch (1E each)
+    // (sabotage_short_circuit popped 1 Short Circuit from the 42-card supply -> 41, purging returns it -> 42)
+    let .Ok(p_sc) = spend_energy(mut store, code, p1.token, "purge_fault", 7001, 0) else {
+        assert(false)
+        return
+    }
+    assert(p_sc.fault_supply_count == 42)
+    assert(spend_energy(mut store, code, p1.token, "purge_fault", 7002, 0).is_ok())
+    assert(spend_energy(mut store, code, p1.token, "purge_fault", 7003, 0).is_ok())
+
+    // Rematch resets fault_supply_count back to 42 and clears last_notice
+    store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+    let .Ok(rm) = rematch(mut store, code, disp.token) else {
+        assert(false)
+        return
+    }
+    assert(rm.fault_supply_count == 42)
+    assert(rm.last_notice == "")
+    assert(rm.sabotage_enabled)
+}
+
+test "sfx binary serving, credits.json, licenses, and path traversal defense" {
+    provide { std.sys.MemFs(), ArenaApp.Test(6060), http.Call.Loopback } {
+        std.sys.Fs.make_dir_all("web/dist/sfx")?
+        std.sys.write_text("web/dist/sfx/credits.json", r#"{"format":"ogg","packs":[],"cues":[]}"#)?
+        std.sys.write_text("THIRD_PARTY_LICENSES.md", "# Third-Party Licenses\nCC0-1.0\n")?
+
+        let fake_ogg: Vec<u8> = [0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0xff, 0x80, 0x42]
+        std.sys.Fs.write("web/dist/sfx/laser.ogg", fake_ogg)?
+
+        let r_credits = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/credits.json"))?
+        assert(r_credits.status == 200)
+        assert(r_credits.header("content-type") == .Some("application/json; charset=utf-8"))
+        assert(r_credits.text()?.contains("ogg"))
+
+        let r_laser = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/laser.ogg"))?
+        assert(r_laser.status == 200)
+        assert(r_laser.header("content-type") == .Some("audio/ogg"))
+        assert(r_laser.header("cache-control") == .Some("public, max-age=86400"))
+        assert(r_laser.body == fake_ogg)
+
+        let r_lic = http.Call.execute(http.ClientRequest.get("http://local.test/THIRD_PARTY_LICENSES.md"))?
+        assert(r_lic.status == 200)
+        assert(r_lic.header("content-type") == .Some("text/plain; charset=utf-8"))
+        assert(r_lic.text()?.contains("CC0-1.0"))
+
+        // Reject traversal, hidden files, wrong extensions, and missing audio files
+        let r_dotdot = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/.."))?
+        assert(r_dotdot.status == 400 || r_dotdot.status == 404)
+
+        let r_hidden = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/.hidden.ogg"))?
+        assert(r_hidden.status == 400)
+
+        let r_evil = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/evil.txt"))?
+        assert(r_evil.status == 404)
+
+        let r_other_json = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/secret.json"))?
+        assert(r_other_json.status == 404)
+
+        let r_missing = http.Call.execute(http.ClientRequest.get("http://local.test/sfx/missing.ogg"))?
+        assert(r_missing.status == 404)
+    }
+}
+
+test "randomized start point placement and start order" {
+    let store = RoomStore.new(12345, test_sip_key())
+    let .Ok(host) = create_room(mut store, "Alpha", "assembly_line") else {
+        assert(false)
+        return
+    }
+    let code = host.code
+    let tok = host.token
+    assert(manage_bots(mut store, code, tok, "add").is_ok())
+    assert(manage_bots(mut store, code, tok, "add").is_ok())
+
+    let .Some(board) = get_board("assembly_line") else {
+        assert(false)
+        return
+    }
+    let all_spawns = room_find_spawns(board)
+    assert(all_spawns.len() == 6)
+
+    let saw_pad_4_to_6 = false
+    let first_p0_x: u64 = 0
+    let first_p0_y: u64 = 0
+    let p0_varied = false
+    let first_turn_p0 = false
+    let first_turn_p1 = false
+    let first_turn_p2 = false
+
+    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+        assert(false)
+        return
+    }
+
+    for trial in 0..20 {
+        let view_res: Result<ClientGameView, RoomError> = if trial == 0 {
+            start_game(mut store, code, tok)
+        } else {
+            store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+            rematch(mut store, code, tok)
+        }
+        let .Ok(view) = view_res else {
+            assert(false)
+            return
+        }
+        assert(view.players.len() == 3)
+
+        // Check every player is on a valid spawn pad, pairwise distinct, with valid {1,2,3} turn_order.
+        let saw_r1 = false
+        let saw_r2 = false
+        let saw_r3 = false
+        for i in 0..3 {
+            let px = view.players[i].x
+            let py = view.players[i].y
+            let valid_pad = false
+            for s in 0..all_spawns.len() {
+                if all_spawns[s].0 == px && all_spawns[s].1 == py {
+                    valid_pad = true
+                    if s >= 3 {
+                        saw_pad_4_to_6 = true
+                    }
+                    break
+                }
+            }
+            assert(valid_pad)
+
+            for j in (i + 1)..3 {
+                assert(!(view.players[j].x == px && view.players[j].y == py))
+            }
+
+            let rank = view.players[i].turn_order
+            if rank == 1 {
+                saw_r1 = true
+                if i == 0 { first_turn_p0 = true }
+                if i == 1 { first_turn_p1 = true }
+                if i == 2 { first_turn_p2 = true }
+            } else if rank == 2 {
+                saw_r2 = true
+            } else if rank == 3 {
+                saw_r3 = true
+            }
+        }
+        assert(saw_r1 && saw_r2 && saw_r3)
+
+        if trial == 0 {
+            first_p0_x = view.players[0].x
+            first_p0_y = view.players[0].y
+        } else if view.players[0].x != first_p0_x || view.players[0].y != first_p0_y {
+            p0_varied = true
+        }
+    }
+
+    assert(saw_pad_4_to_6)
+    assert(p0_varied)
+    let distinct_first: u64 = 0
+    if first_turn_p0 { distinct_first += 1 }
+    if first_turn_p1 { distinct_first += 1 }
+    if first_turn_p2 { distinct_first += 1 }
+    assert(distinct_first >= 2)
+}
+
+test "stream_delay_sec clamping, mid-match update, and last_locked_program lifecycle" {
+    provide { std.sys.MemFs(), ArenaApp.Test(7171), http.Call.Loopback } {
+        // Create stream room with stream_delay_sec = 99 (clamped to 10)
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq {
+                    host_name: ""
+                    board_id: "assembly_line"
+                    mode: "stream"
+                    sabotage_enabled: false
+                    stream_delay_sec: 99
+                })
+        )?
+        assert(r_create.status == 201)
+        let disp = r_create.json<JoinResponseView>()?
+        assert(disp.state.stream_delay_sec == 10)
+        let code = disp.code
+        let disp_tok = disp.token
+
+        let r_p1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/join")
+                .with_json(JoinGameReq { player_name: "Driver" })
+        )?
+        let p1 = r_p1.json<JoinResponseView>()?
+        let _ = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: disp_tok.clone(), action: "add" })
+        )?
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: p1.token.clone() })
+        )?
+        let started = r_start.json<ClientGameView>()?
+        assert(started.stream_delay_sec == 10)
+        assert(started.last_locked_program.len() == 0)
+
+        // Mid-match: changing sabotage_enabled fails 409, updating stream_delay_sec succeeds 200 (including back to 0!)
+        let r_sab_409 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: disp_tok.clone(), sabotage_enabled: true, stream_delay_sec: 5 })
+        )?
+        assert(r_sab_409.status == 409)
+
+        let r_delay_4 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: disp_tok.clone(), sabotage_enabled: false, stream_delay_sec: 4 })
+        )?
+        assert(r_delay_4.status == 200)
+        assert(r_delay_4.json<ClientGameView>()?.stream_delay_sec == 4)
+
+        let r_delay_0 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/options")
+                .with_json(OptionsReq { token: disp_tok.clone(), sabotage_enabled: false, stream_delay_sec: 0 })
+        )?
+        assert(r_delay_0.status == 200)
+        assert(r_delay_0.json<ClientGameView>()?.stream_delay_sec == 0)
+
+        // Play Round 1 -> last_locked_program retains the 5 executed cards in order
+        let picked = first_five_ids(started.hand)
+        let r_prog = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/program")
+                .with_json(ProgramReq { token: p1.token.clone(), card_ids: picked.clone() })
+        )?
+        assert(r_prog.status == 200)
+        let after = r_prog.json<ClientGameView>()?
+        assert(after.last_locked_program.len() == 5)
+        for i in 0..5 {
+            assert(after.last_locked_program[i].id == picked[i])
+        }
+    }
+}
+
+test "jammed short circuit pinning, purge, bot locking, and rematch reset" {
+    let store = RoomStore.new(2468, test_sip_key())
+    let .Ok(disp) = create_room_with_config(mut store, "", "assembly_line", "stream", true, 3) else {
+        assert(false)
+        return
+    }
+    let code = disp.code
+    let .Ok(p1) = join_room(mut store, code, "Pilot") else {
+        assert(false)
+        return
+    }
+    assert(manage_bots(mut store, code, disp.token, "add").is_ok())
+    assert(start_game(mut store, code, p1.token).is_ok())
+
+    let .Some(idx) = store.rooms.index_of_str_opt(code) else {
+        assert(false)
+        return
+    }
+    let sc_human = Card { id: 8101, kind: .ShortCircuit, priority: 0, variant: 2 }
+    let sc_bot = Card { id: 8201, kind: .ShortCircuit, priority: 0, variant: 4 }
+    let hand_ids: Vec<u64> = []
+    store.rooms.with_value_mut(idx, { mut r =>
+        r.players[0].robot.energy = 1
+        r.players[0].jammed_registers.push(JammedRegister { register: 3, card: sc_human })
+        r.players[1].jammed_registers.push(JammedRegister { register: 2, card: sc_bot })
+        for h in 0..5 {
+            hand_ids.push(r.players[0].hand[h].id)
+        }
+    })
+
+    // Client view exposes jammed_registers with compound detail text
+    let .Ok(view) = get_client_view(store, code, p1.player_id, p1.token) else {
+        assert(false)
+        return
+    }
+    assert(view.jammed_registers.len() == 1)
+    assert(view.jammed_registers[0].register == 3)
+    assert(view.jammed_registers[0].card.detail == "Back 3 → Turn Right")
+
+    // Submitting without jammed card at slot 3 -> 400
+    assert(submit_program(mut store, code, p1.token, hand_ids).is_err())
+
+    // Submitting with jammed card at wrong slot (slot 1 instead of slot 3) -> 400
+    let wrong_slot: Vec<u64> = [sc_human.id, hand_ids[0], hand_ids[1], hand_ids[2], hand_ids[3]]
+    assert(submit_program(mut store, code, p1.token, wrong_slot).is_err())
+
+    // Valid submit pins jammed Short Circuit at slot 3 (index 2); bot pins its Short Circuit at slot 2 (index 1)
+    let valid_prog: Vec<u64> = [hand_ids[0], hand_ids[1], sc_human.id, hand_ids[2], hand_ids[3]]
+    let .Ok(after) = submit_program(mut store, code, p1.token, valid_prog) else {
+        assert(false)
+        return
+    }
+    assert(after.last_locked_program.len() == 5)
+    assert(after.last_locked_program[2].id == sc_human.id)
+    assert(after.last_locked_program[2].detail == "Back 3 → Turn Right")
+
+    // Verify bot's last_locked_program pinned sc_bot at register 2 (index 1)
+    let bot_view_check = store.rooms.get_view_str(code)
+    assert(bot_view_check is .Some(_))
+    if bot_view_check is .Some(r) {
+        assert(r.players[1].last_locked_program.len() == 5)
+        assert(r.players[1].last_locked_program[1].id == sc_bot.id)
+    }
+
+    // Rematch clears last_locked_program and jammed_registers
+    store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
+    let .Ok(rm) = rematch(mut store, code, disp.token) else {
+        assert(false)
+        return
+    }
+    assert(rm.last_locked_program.len() == 0)
+    assert(rm.jammed_registers.len() == 0)
+}

@@ -1,0 +1,417 @@
+namespace goat
+
+// Cardinal facing direction on the factory grid (y increases southward).
+@derive(Copy, Eq)
+pub enum Dir {
+    N
+    E
+    S
+    W
+}
+
+// Program and Fault card kinds.
+@derive(Copy, Eq)
+pub enum CardKind {
+    Move1
+    Move2
+    Move3
+    BackUp
+    TurnLeft
+    TurnRight
+    UTurn
+    PowerUp
+    Again
+    Glitch
+    ShortCircuit
+    RebootFault
+    FeedbackLoop
+}
+
+// A single card instance in a player's deck, hand, discard, or register.
+@derive(Copy, Eq)
+pub struct Card {
+    pub id: u64
+    pub kind: CardKind
+    pub priority: u64
+    pub variant: u64 = 0
+}
+
+// A compound Short Circuit jammed into a specific register for the next round.
+@derive(Copy, Eq)
+pub struct JammedRegister {
+    pub register: u64
+    pub card: Card
+}
+
+// Tile archetypes present in factory arenas.
+@derive(Copy, Eq)
+pub enum TileKind {
+    Floor
+    Pit
+    Conveyor
+    ExpressConveyor
+    GearCw
+    GearCcw
+    PushPanel
+    Energy
+    Reboot
+    Antenna
+    Spawn
+    Checkpoint
+}
+
+// A single grid tile. walls bitmask: 1=N, 2=E, 4=S, 8=W.
+pub struct Tile {
+    pub x: u64
+    pub y: u64
+    pub kind: TileKind
+    pub dir: Dir
+    pub turn: str
+    pub walls: u64
+    pub registers: Vec<u64>
+    pub param: u64
+}
+
+// A wall-mounted board laser firing across tiles in dir.
+@derive(Copy, Eq)
+pub struct BoardLaser {
+    pub x: u64
+    pub y: u64
+    pub dir: Dir
+    pub strength: u64
+}
+
+// Complete definition of a playable factory arena.
+pub struct Board {
+    pub id: str
+    pub name: str
+    pub difficulty: str
+    pub width: u64
+    pub height: u64
+    pub checkpoint_count: u64
+    pub description: str
+    pub tiles: Vec<Tile>
+    pub lasers: Vec<BoardLaser>
+}
+
+// Active robot state on the board.
+@derive(Copy, Eq)
+pub struct Robot {
+    pub x: u64
+    pub y: u64
+    pub dir: Dir
+    pub energy: u64
+    pub next_checkpoint: u64
+    pub rebooting: bool
+}
+
+// A human or bot player inside a GameRoom.
+pub struct Player {
+    pub id: u64
+    pub name: str
+    pub color_id: u64
+    pub token: str
+    pub is_bot: bool
+    pub robot: Robot
+    pub deck: Vec<Card>
+    pub hand: Vec<Card>
+    pub discard: Vec<Card>
+    pub locked_program: Vec<Card>
+    pub locked: bool = false
+    pub faults_count: u64 = 0
+    pub last_locked_program: Vec<Card> = []
+    pub jammed_registers: Vec<JammedRegister> = []
+}
+
+// Snapshot of a single robot captured inside a StepEvent.
+// x/y are signed to allow off-edge fall animation frames (-1, width, height).
+@derive(Copy, Eq)
+pub struct RobotSnap {
+    pub id: u64
+    pub x: i64
+    pub y: i64
+    pub dir: Dir
+    pub energy: u64
+    pub next_checkpoint: u64
+    pub rebooting: bool
+    pub faults_count: u64
+    pub turn_order: u64 = 0
+}
+
+// Laser beam segment captured inside a StepEvent.
+pub struct LaserBeam {
+    pub x1: i64
+    pub y1: i64
+    pub x2: i64
+    pub y2: i64
+    pub kind: str
+    pub shooter_id: i64
+}
+
+// Ordered execution step emitted during round resolution.
+pub struct StepEvent {
+    pub register: u64
+    pub sub_step: str
+    pub actor_id: i64
+    pub card_kind: str
+    pub message: str
+    pub robots: Vec<RobotSnap>
+    pub beams: Vec<LaserBeam>
+    pub source_card_kind: str = ""
+}
+
+// Authoritative server-side room state.
+pub struct GameRoom {
+    pub code: str
+    pub version: u64
+    pub phase: str
+    pub round: u64
+    pub board_id: str
+    pub host_id: u64
+    pub winner_id: i64
+    pub winner_name: str
+    pub players: Vec<Player>
+    pub next_player_id: u64
+    pub next_card_id: u64
+    pub rng_state: u64
+    pub last_round_num: u64
+    pub last_round_events: Vec<StepEvent>
+    pub mode: str = "standard"
+    pub display_token: str = ""
+    pub fault_deck: Vec<Card> = []
+    pub sabotage_enabled: bool = false
+    pub last_notice: str = ""
+    pub stream_delay_sec: u64 = 0
+}
+
+// ============================================================
+// Frozen JSON API Contract DTOs
+// ============================================================
+
+@derive(std.Json)
+pub struct BoardSummaryView {
+    pub id: str
+    pub name: str
+    pub difficulty: str
+    pub width: u64
+    pub height: u64
+    pub checkpoint_count: u64
+    pub description: str
+}
+
+@derive(std.Json)
+pub struct TileView {
+    pub x: u64
+    pub y: u64
+    pub kind: str
+    pub dir: str
+    pub turn: str
+    pub walls: u64
+    pub registers: Vec<u64>
+    pub param: u64
+}
+
+@derive(std.Json)
+pub struct BoardLaserView {
+    pub x: u64
+    pub y: u64
+    pub dir: str
+    pub strength: u64
+}
+
+@derive(std.Json)
+pub struct BoardView {
+    pub id: str
+    pub name: str
+    pub difficulty: str
+    pub width: u64
+    pub height: u64
+    pub checkpoint_count: u64
+    pub description: str
+    pub tiles: Vec<TileView>
+    pub lasers: Vec<BoardLaserView>
+}
+
+@derive(std.Json)
+pub struct CardView {
+    pub id: u64
+    pub kind: str
+    pub name: str
+    pub priority: u64
+    pub is_fault: bool
+    pub variant: u64 = 0
+    pub detail: str = ""
+}
+
+@derive(std.Json)
+pub struct JammedRegisterView {
+    pub register: u64
+    pub card: CardView
+}
+
+@derive(std.Json)
+pub struct PlayerPublicView {
+    pub id: u64
+    pub name: str
+    pub color_id: u64
+    pub is_bot: bool
+    pub x: u64
+    pub y: u64
+    pub dir: str
+    pub energy: u64
+    pub next_checkpoint: u64
+    pub rebooting: bool
+    pub locked: bool
+    pub hand_count: u64
+    pub deck_count: u64
+    pub discard_count: u64
+    pub faults_count: u64
+    pub turn_order: u64 = 0
+}
+
+@derive(std.Json)
+pub struct RobotSnapView {
+    pub id: u64
+    pub x: i64
+    pub y: i64
+    pub dir: str
+    pub energy: u64
+    pub next_checkpoint: u64
+    pub rebooting: bool
+    pub faults_count: u64
+    pub turn_order: u64 = 0
+}
+
+@derive(std.Json)
+pub struct LaserBeamView {
+    pub x1: i64
+    pub y1: i64
+    pub x2: i64
+    pub y2: i64
+    pub kind: str
+    pub shooter_id: i64
+}
+
+@derive(std.Json)
+pub struct StepEventView {
+    pub register: u64
+    pub sub_step: str
+    pub actor_id: i64
+    pub card_kind: str
+    pub message: str
+    pub robots: Vec<RobotSnapView>
+    pub beams: Vec<LaserBeamView>
+    pub source_card_kind: str = ""
+}
+
+@derive(std.Json)
+pub struct ClientGameView {
+    pub code: str
+    pub version: u64
+    pub phase: str
+    pub round: u64
+    pub board: BoardView
+    pub available_boards: Vec<BoardSummaryView>
+    pub self_id: i64
+    pub host_id: u64
+    pub winner_id: i64
+    pub winner_name: str
+    pub players: Vec<PlayerPublicView>
+    pub hand: Vec<CardView>
+    pub locked_program: Vec<CardView>
+    pub last_round_num: u64
+    pub last_round_events: Vec<StepEventView>
+    pub mode: str = "standard"
+    pub is_display_host: bool = false
+    pub sabotage_enabled: bool = false
+    pub fault_supply_count: u64 = 0
+    pub last_notice: str = ""
+    pub last_locked_program: Vec<CardView> = []
+    pub jammed_registers: Vec<JammedRegisterView> = []
+    pub stream_delay_sec: u64 = 0
+}
+
+@derive(std.Json)
+pub struct JoinResponseView {
+    pub code: str
+    pub player_id: u64
+    pub token: str
+    pub state: ClientGameView
+    pub role: str = "player"
+}
+
+@derive(std.Json)
+pub struct BoardsResponseView {
+    pub boards: Vec<BoardSummaryView>
+}
+
+@derive(Copy, std.Json)
+pub struct HealthResponseView {
+    pub ok: bool
+}
+
+@derive(std.Json)
+pub struct ErrorResponseView {
+    pub error: str
+}
+
+// ============================================================
+// Request DTOs
+// ============================================================
+
+@derive(std.Json)
+pub struct CreateGameReq {
+    pub host_name: str = ""
+    pub board_id: str
+    pub mode: str = "standard"
+    pub sabotage_enabled: bool = false
+    pub stream_delay_sec: u64 = 0
+}
+
+@derive(std.Json)
+pub struct JoinGameReq {
+    pub player_name: str
+}
+
+@derive(std.Json)
+pub struct BotsReq {
+    pub token: str
+    pub action: str
+}
+
+@derive(std.Json)
+pub struct BoardReq {
+    pub token: str
+    pub board_id: str
+}
+
+@derive(std.Json)
+pub struct StartReq {
+    pub token: str
+}
+
+@derive(std.Json)
+pub struct ProgramReq {
+    pub token: str
+    pub card_ids: Vec<u64>
+}
+
+@derive(std.Json)
+pub struct EnergyReq {
+    pub token: str
+    pub action: str
+    pub card_id: u64 = 0
+    pub target_id: u64 = 0
+}
+
+@derive(std.Json)
+pub struct OptionsReq {
+    pub token: str
+    pub sabotage_enabled: bool = false
+    pub stream_delay_sec: u64 = 0
+}
+
+@derive(std.Json)
+pub struct RematchReq {
+    pub token: str
+}

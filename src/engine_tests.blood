@@ -1,0 +1,910 @@
+namespace goat
+
+priv fn make_test_player(id: u64, name: str, x: u64, y: u64, dir: Dir) -> Player {
+    Player {
+        id: id
+        name: name.clone()
+        color_id: id
+        token: "tok-$id"
+        is_bot: false
+        robot: Robot {
+            x: x
+            y: y
+            dir: dir
+            energy: 0
+            next_checkpoint: 1
+            rebooting: false
+        }
+        deck: []
+        hand: []
+        discard: []
+        locked_program: []
+        locked: false
+        faults_count: 0
+    }
+}
+
+priv fn make_test_room(board_id: str, move players: Vec<Player>) -> GameRoom {
+    GameRoom {
+        code: "TEST1"
+        version: 1
+        phase: "programming"
+        round: 1
+        board_id: board_id.clone()
+        host_id: 1
+        winner_id: -1
+        winner_name: ""
+        players: players
+        next_player_id: 10
+        next_card_id: 1000
+        rng_state: 42
+        last_round_num: 0
+        last_round_events: []
+    }
+}
+
+priv fn make_card(id: u64, kind: CardKind) -> Card {
+    Card { id: id, kind: kind, priority: 100 }
+}
+
+priv fn find_first_event(events: Vec<StepEvent>, reg: u64, sub: str) -> Option<u64> {
+    for i in 0..events.len() {
+        let ev = events.get_view(i)
+        if ev is .Some(e) {
+            if e.register == reg && e.sub_step == sub {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+test "priority ordering by distance and clockwise tie-break" {
+    // Assembly Line antenna is at (0, 9) facing N.
+    let b_opt = get_board("assembly_line")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // p1 at (2, 9): dist 2, frame=(0, 2) -> q=1 (right of N).
+    // p2 at (0, 7): dist 2, frame=(2, 0) -> q=0 (straight N, wins tie-break!).
+    // p3 at (1, 9): dist 1 (closest overall!).
+    let p1 = make_test_player(1, "Right", 2, 9, .N)
+    let p2 = make_test_player(2, "Ahead", 0, 7, .N)
+    let p3 = make_test_player(3, "Close", 1, 9, .N)
+    let room = make_test_room("assembly_line", [p1, p2, p3])
+
+    let order = compute_priority_order(room, b)
+    assert(order.len() == 3)
+    assert(order[0] == 2) // Close (dist 1)
+    assert(order[1] == 1) // Ahead (dist 2, straight N)
+    assert(order[2] == 0) // Right (dist 2, East)
+}
+
+test "movement walls and chain pushing" {
+    // Assembly Line has a baffle wall at (4, 5) East edge (mirrored on (5, 5) West edge).
+    // Test 1: Chain push across open floor (3, 7) -> (4, 7) -> (5, 7) moving East.
+    let p1 = make_test_player(1, "Pusher", 3, 7, .E)
+    let p2 = make_test_player(2, "Middle", 4, 7, .N)
+    let p3 = make_test_player(3, "Front", 5, 7, .S)
+    p1.locked_program = [make_card(1, .Move1)]
+    p2.locked_program = [make_card(2, .PowerUp)]
+    p3.locked_program = [make_card(3, .PowerUp)]
+    let room = make_test_room("assembly_line", [p1, p2, p3])
+    execute_round(mut room)
+    assert(room.players[0].robot.x == 4 && room.players[0].robot.y == 7)
+    assert(room.players[1].robot.x == 5 && room.players[1].robot.y == 7)
+    assert(room.players[2].robot.x == 6 && room.players[2].robot.y == 7)
+
+    // Test 2: Exit wall blocks (4, 5) moving East.
+    let w1 = make_test_player(1, "BlockedExit", 4, 5, .E)
+    w1.locked_program = [make_card(10, .Move1)]
+    let r2 = make_test_room("assembly_line", [w1])
+    execute_round(mut r2)
+    assert(r2.players[0].robot.x == 4 && r2.players[0].robot.y == 5)
+
+    // Test 3: Entry wall blocks (5, 5) moving West.
+    let w2 = make_test_player(1, "BlockedEntry", 5, 5, .W)
+    w2.locked_program = [make_card(11, .Move1)]
+    let r3 = make_test_room("assembly_line", [w2])
+    execute_round(mut r3)
+    assert(r3.players[0].robot.x == 5 && r3.players[0].robot.y == 5)
+
+    // Test 4: Chain push blocked by wall stops entire chain.
+    let c1 = make_test_player(1, "C1", 3, 5, .E)
+    let c2 = make_test_player(2, "C2", 4, 5, .N)
+    c1.locked_program = [make_card(12, .Move1)]
+    c2.locked_program = [make_card(13, .PowerUp)]
+    let r4 = make_test_room("assembly_line", [c1, c2])
+    execute_round(mut r4)
+    assert(r4.players[0].robot.x == 3 && r4.players[0].robot.y == 5)
+    assert(r4.players[1].robot.x == 4 && r4.players[1].robot.y == 5)
+}
+
+test "pit and off-board reboot push pad occupant and skip remaining registers" {
+    // Assembly Line: pit at (0, 0), reboot pad at (0, 8) facing E.
+    // Place occupant at (0, 8) to confirm reboot pushes occupant to (1, 8).
+    let fallen = make_test_player(1, "Fallen", 1, 0, .W)
+    let sitter = make_test_player(2, "Sitter", 0, 8, .N)
+    fallen.locked_program = [
+        make_card(1, .Move1),   // Reg 1: steps into pit (0, 0) -> reboots to (0, 8) E (+2 Glitch)
+        make_card(2, .Move3),   // Reg 2..5: must be skipped because rebooting!
+        make_card(3, .Move3),
+        make_card(4, .PowerUp),
+        make_card(5, .Move3),
+    ]
+    sitter.locked_program = [
+        make_card(6, .PowerUp),
+        make_card(7, .PowerUp),
+        make_card(8, .PowerUp),
+        make_card(9, .PowerUp),
+        make_card(10, .PowerUp),
+    ]
+    let room = make_test_room("assembly_line", [fallen, sitter])
+    execute_round(mut room)
+
+    // After reboot + cleanup, Fallen must still be on Reboot Pad (0, 8) facing E with 0 extra energy from skipped PowerUp.
+    assert(room.players[0].robot.x == 0 && room.players[0].robot.y == 8)
+    assert(room.players[0].robot.dir is .E)
+    assert(room.players[0].robot.energy == 0)
+    assert(!room.players[0].robot.rebooting) // Cleared during Phase 3 cleanup
+    // Sitter was pushed East from (0, 8) to (1, 8).
+    assert(room.players[1].robot.x == 1 && room.players[1].robot.y == 8)
+    // Fallen received 2 Glitches (and no lasers hit (0, 8) or (1, 8)).
+    assert(room.players[0].faults_count == 2)
+
+    // Off-board reboot: place at (9, 9) facing E, Move1 leaves the board.
+    let edge = make_test_player(1, "Edge", 9, 9, .E)
+    edge.locked_program = [make_card(20, .Move1), make_card(21, .PowerUp)]
+    let r2 = make_test_room("assembly_line", [edge])
+    execute_round(mut r2)
+    assert(r2.players[0].robot.x == 0 && r2.players[0].robot.y == 8)
+    assert(r2.players[0].robot.dir is .E)
+    assert(r2.players[0].robot.energy == 0)
+    assert(r2.players[0].faults_count == 2)
+}
+
+test "express and standard conveyors curved rotation and collisions" {
+    let b_opt = get_board("crossfire_foundry")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Crossfire Foundry has express belt E at (3..7, 2) and curved CW S express at (8, 2).
+    // Robot at (7, 2) facing E rides onto (8, 2) (turns E -> S) and then onto (8, 3) facing S.
+    let p = make_test_player(1, "Rider", 7, 2, .E)
+    let room = make_test_room("crossfire_foundry", [p])
+    run_conveyors(mut room, b, 1, true)
+    assert(room.players[0].robot.x == 8 && room.players[0].robot.y == 2)
+    assert(room.players[0].robot.dir is .S)
+    run_conveyors(mut room, b, 1, false)
+    assert(room.players[0].robot.x == 8 && room.players[0].robot.y == 3)
+    assert(room.players[0].robot.dir is .S)
+
+    // Simultaneous collision: two robots moving into the same tile cancel!
+    // In Crossfire Foundry, (5, 3) express N -> (5, 2), and (4, 2) express E -> (5, 2).
+    let a = make_test_player(1, "A", 5, 3, .N)
+    let c = make_test_player(2, "C", 4, 2, .E)
+    let r2 = make_test_room("crossfire_foundry", [a, c])
+    run_conveyors(mut r2, b, 1, true)
+    assert(r2.players[0].robot.x == 5 && r2.players[0].robot.y == 3)
+    assert(r2.players[1].robot.x == 4 && r2.players[1].robot.y == 2)
+
+    // Moving into stationary robot cancels.
+    // On Assembly Line: (2, 6) conveyor N -> (2, 5), put stationary blocker at (2, 5).
+    let al_opt = get_board("assembly_line")
+    assert(al_opt is .Some(_))
+    let .Some(al) = al_opt else { return }
+    let m = make_test_player(1, "Mover", 2, 6, .N)
+    let s = make_test_player(2, "Blocker", 2, 5, .N)
+    // Put blocker on wall-blocked spot? Better: (2, 3) conveyor N -> (2, 2) floor.
+    m.robot.x = 2
+    m.robot.y = 3
+    s.robot.x = 2
+    s.robot.y = 2
+    let r3 = make_test_room("assembly_line", [m, s])
+    run_conveyors(mut r3, al, 1, false)
+    assert(r3.players[0].robot.x == 2 && r3.players[0].robot.y == 3)
+    assert(r3.players[1].robot.x == 2 && r3.players[1].robot.y == 2)
+}
+
+test "push panels active on matching register only" {
+    let b_opt = get_board("assembly_line")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Assembly Line push panel at (4, 3) pushes S on registers [2, 4].
+    let p = make_test_player(1, "Pushed", 4, 3, .N)
+    let room = make_test_room("assembly_line", [p])
+
+    // Register 1: inactive.
+    run_push_panels(mut room, b, 1)
+    assert(room.players[0].robot.x == 4 && room.players[0].robot.y == 3)
+
+    // Register 2: active -> pushes S to (4, 4).
+    run_push_panels(mut room, b, 2)
+    assert(room.players[0].robot.x == 4 && room.players[0].robot.y == 4)
+}
+
+test "cw and ccw gears rotate robots" {
+    let b_opt = get_board("assembly_line")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Assembly Line: (4, 6) GearCw, (5, 6) GearCcw.
+    let cw = make_test_player(1, "CW", 4, 6, .N)
+    let ccw = make_test_player(2, "CCW", 5, 6, .N)
+    let room = make_test_room("assembly_line", [cw, ccw])
+    run_gears(mut room, b, 1)
+    assert(room.players[0].robot.dir is .E)
+    assert(room.players[1].robot.dir is .W)
+}
+
+test "board lasers strength wall-block robot-block and robot lasers" {
+    // Crossfire Foundry: laser at (11, 6) firing W strength 2; backstop wall at (7, 6) E edge.
+    let b_opt = get_board("crossfire_foundry")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Place target at (9, 6) and bystander behind it at (8, 6).
+    let target = make_test_player(1, "Target", 9, 6, .N)
+    let behind = make_test_player(2, "Behind", 8, 6, .N)
+    let room = make_test_room("crossfire_foundry", [target, behind])
+    run_board_lasers(mut room, b, 1)
+    // Target takes strength 2 Glitches, Behind is shielded!
+    assert(room.players[0].faults_count == 2)
+    assert(room.players[1].faults_count == 0)
+
+    // Wall-block check: remove Target; Behind at (6, 6) is shielded by wall between (7,6) and (8,6).
+    let shielded = make_test_player(1, "Shielded", 6, 6, .N)
+    let r2 = make_test_room("crossfire_foundry", [shielded])
+    run_board_lasers(mut r2, b, 1)
+    assert(r2.players[0].faults_count == 0)
+
+    // Robot laser: shooter at (2, 8) facing E hits victim at (5, 8).
+    let shooter = make_test_player(1, "Shooter", 2, 8, .E)
+    let victim = make_test_player(2, "Victim", 5, 8, .N)
+    let al_opt = get_board("assembly_line")
+    assert(al_opt is .Some(_))
+    let .Some(al) = al_opt else { return }
+    let r3 = make_test_room("assembly_line", [shooter, victim])
+    run_robot_lasers(mut r3, al, 1)
+    assert(r3.players[1].faults_count == 1)
+    assert(r3.players[0].faults_count == 0)
+    assert(r3.last_round_events.len() == 1)
+    assert(r3.last_round_events[0].sub_step == "robot_laser")
+    assert(r3.last_round_events[0].beams.len() >= 1)
+}
+
+test "energy spaces ordered checkpoints and immediate win" {
+    let b_opt = get_board("assembly_line")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Energy pad at (1, 4). Checkpoints: 1=(8,6), 2=(1,3), 3=(5,0).
+    let p = make_test_player(1, "Runner", 1, 4, .N)
+    let room = make_test_room("assembly_line", [p])
+
+    // Gain energy on (1, 4).
+    let w0 = run_energy_and_checkpoints(mut room, b, 1)
+    assert(!w0)
+    assert(room.players[0].robot.energy == 1)
+
+    // Stepping on Checkpoint 2 out of order must NOT advance next_checkpoint.
+    room.players[0].robot.x = 1
+    room.players[0].robot.y = 3
+    let w1 = run_energy_and_checkpoints(mut room, b, 2)
+    assert(!w1)
+    assert(room.players[0].robot.next_checkpoint == 1)
+
+    // Touch CP 1 -> CP 2 -> CP 3 triggers immediate win.
+    room.players[0].robot.x = 8
+    room.players[0].robot.y = 6
+    assert(!run_energy_and_checkpoints(mut room, b, 3))
+    assert(room.players[0].robot.next_checkpoint == 2)
+
+    room.players[0].robot.x = 1
+    room.players[0].robot.y = 3
+    assert(!run_energy_and_checkpoints(mut room, b, 4))
+    assert(room.players[0].robot.next_checkpoint == 3)
+
+    // Full round win stops remaining registers immediately!
+    room.players[0].robot.x = 5
+    room.players[0].robot.y = 1
+    room.players[0].robot.dir = .N
+    room.players[0].locked_program = [
+        make_card(1, .Move1),   // Reg 1: lands on CP 3 (5, 0) -> WINS!
+        make_card(2, .PowerUp), // Reg 2: must NOT execute!
+    ]
+    execute_round(mut room)
+    assert(room.phase == "finished")
+    assert(room.winner_id == 1)
+    assert(room.winner_name == "Runner")
+    // Confirm Reg 2 priority event was never emitted.
+    assert(find_first_event(room.last_round_events, 2, "priority") is .None)
+}
+
+test "again and power_up cards" {
+    let p = make_test_player(1, "Repeater", 3, 8, .N)
+    p.locked_program = [
+        make_card(1, .Again),   // Reg 1: no-op
+        make_card(2, .Move1),   // Reg 2: (3, 8) -> (3, 7)
+        make_card(3, .Again),   // Reg 3: repeats Move1 -> (3, 6)
+        make_card(4, .PowerUp), // Reg 4: +1 energy
+        make_card(5, .Again),   // Reg 5: repeats PowerUp -> +1 energy (total 2)
+    ]
+    let room = make_test_room("assembly_line", [p])
+    execute_round(mut room)
+    assert(room.players[0].robot.x == 3 && room.players[0].robot.y == 6)
+    assert(room.players[0].robot.energy == 2)
+}
+
+test "all 4 renamed fault cards" {
+    // 1. Glitch: return to supply, execute top card of deck (Move2).
+    let p1 = make_test_player(1, "Glitcher", 3, 8, .N)
+    p1.deck = [make_card(50, .Move2)]
+    p1.locked_program = [make_card(1, .Glitch)]
+    let r1 = make_test_room("assembly_line", [p1])
+    execute_round(mut r1)
+    assert(r1.players[0].robot.x == 3 && r1.players[0].robot.y == 6)
+    assert(r1.players[0].faults_count == 0) // Glitch returned to supply!
+
+    // 2. Short Circuit: compound move (default variant 1: Move 2 -> Turn Left), return to supply.
+    let p2 = make_test_player(1, "Shocker", 3, 8, .N)
+    p2.locked_program = [Card { id: 2, kind: .ShortCircuit, priority: 0, variant: 1 }]
+    let r2 = make_test_room("assembly_line", [p2])
+    execute_round(mut r2)
+    assert(r2.players[0].robot.x == 3 && r2.players[0].robot.y == 6)
+    assert(r2.players[0].robot.dir is .W)
+    assert(r2.players[0].faults_count == 0) // ShortCircuit returned to supply!
+    // Check last_locked_program was saved before cleanup.
+    assert(r2.players[0].last_locked_program.len() == 1)
+    assert(r2.players[0].last_locked_program[0].id == 2)
+
+    // Verify drawn Fault-chain card emits collapsed "Glitch - Move 2" reveal.
+    let saw_glitch_collapse = false
+    for i in 0..r1.last_round_events.len() {
+        if r1.last_round_events[i].sub_step == "card_reveal"
+            && r1.last_round_events[i].source_card_kind == "glitch"
+            && r1.last_round_events[i].card_kind == "move2"
+            && r1.last_round_events[i].message.contains("Glitch - Move 2") {
+            saw_glitch_collapse = true
+        }
+    }
+    assert(saw_glitch_collapse)
+
+    // 3. Reboot Fault: return to supply and immediately Reboot (+2 Glitches, move to Reboot Pad, skip rest).
+    let p3 = make_test_player(1, "Crasher", 5, 8, .N)
+    p3.locked_program = [make_card(3, .RebootFault), make_card(4, .PowerUp)]
+    let r3 = make_test_room("assembly_line", [p3])
+    execute_round(mut r3)
+    assert(r3.players[0].robot.x == 0 && r3.players[0].robot.y == 8)
+    assert(r3.players[0].robot.dir is .E)
+    assert(r3.players[0].robot.energy == 0)
+    assert(r3.players[0].faults_count == 2)
+
+    // 4. Feedback Loop: every other active robot within distance 3 (3-tile diamond) gets 1 Glitch; self draws top card.
+    let src = make_test_player(1, "Echo", 3, 8, .N)
+    let near = make_test_player(2, "Near", 6, 8, .N)         // dist 3 <= 3 -> hit!
+    let just_outside = make_test_player(3, "Out", 7, 8, .N)  // dist 4 > 3 -> safe!
+    let asleep = make_test_player(4, "Asleep", 4, 8, .N)
+    asleep.robot.rebooting = true                            // rebooting -> safe!
+    src.deck = [make_card(60, .PowerUp)]
+    src.locked_program = [make_card(5, .FeedbackLoop)]
+    let r4 = make_test_room("assembly_line", [src, near, just_outside, asleep])
+    execute_round(mut r4)
+    assert(r4.players[0].robot.energy == 1)
+    assert(r4.players[0].faults_count == 0) // Returned to supply!
+    assert(r4.players[1].faults_count == 1) // Near (dist 3) took 1 Glitch!
+    assert(r4.players[2].faults_count == 0) // Just outside (dist 4) untouched!
+    assert(r4.players[3].faults_count == 0) // Rebooting untouched!
+}
+
+test "spend_energy_action purge_glitch and overclock_draw" {
+    let p = make_test_player(1, "Tech", 3, 8, .N)
+    p.robot.energy = 3
+    p.hand = [make_card(10, .Glitch), make_card(11, .Move1)]
+    p.deck = [make_card(12, .Move2)]
+    p.faults_count = 1
+    let room = make_test_room("assembly_line", [p])
+
+    // Reject purging a non-Fault card.
+    let bad = spend_energy_action(mut room, 1, "purge_glitch", 11, 0)
+    assert(bad is .Err(_))
+
+    // Purge Glitch (costs 1E).
+    let ok1 = spend_energy_action(mut room, 1, "purge_glitch", 10, 0)
+    assert(ok1 is .Ok(_))
+    assert(room.players[0].robot.energy == 2)
+    assert(room.players[0].hand.len() == 1)
+    assert(room.players[0].faults_count == 0)
+
+    // Overclock Draw (costs 2E).
+    let ok2 = spend_energy_action(mut room, 1, "overclock_draw", 0, 0)
+    assert(ok2 is .Ok(_))
+    assert(room.players[0].robot.energy == 0)
+    assert(room.players[0].hand.len() == 2)
+
+    // Insufficient energy fails cleanly.
+    let bad2 = spend_energy_action(mut room, 1, "overclock_draw", 0, 0)
+    assert(bad2 is .Err(_))
+}
+
+test "choose_bot_program picks 5 distinct cards and mandates all faults" {
+    // Pitfall Gauntlet has pit at (0, 0). Place bot at (1, 0) facing W toward pit.
+    let bot = make_test_player(1, "RoboBot", 1, 0, .W)
+    bot.is_bot = true
+    bot.hand = [
+        make_card(1, .Move3),       // Into pit if facing W!
+        make_card(2, .Move2),       // Into pit if facing W!
+        make_card(3, .Move1),       // Into pit if facing W!
+        make_card(4, .TurnLeft),    // Turns S away from pit
+        make_card(5, .UTurn),       // Turns E away from pit
+        make_card(6, .PowerUp),
+        make_card(7, .RebootFault), // Mandatory Fault: MUST be included!
+        make_card(8, .Glitch),      // Mandatory Fault: MUST be included!
+        make_card(9, .TurnRight),
+    ]
+    let room = make_test_room("pitfall_gauntlet", [bot])
+    let picks = choose_bot_program(room, 1)
+    assert(picks.len() == 5)
+    // Verify all 5 IDs are distinct.
+    for i in 0..picks.len() {
+        for j in (i + 1)..picks.len() {
+            assert(picks[i] != picks[j])
+        }
+    }
+    // Both Fault cards (ids 7 and 8) must be included under mandatory Fault rules.
+    assert(vec_contains_u64(picks, 7))
+    assert(vec_contains_u64(picks, 8))
+}
+
+test "deal_hands reshuffles discard when deck runs low" {
+    let p = make_test_player(1, "Dealer", 3, 8, .N)
+    let next_id: u64 = 1
+    p.discard = build_starter_deck(mut next_id)
+    let room = make_test_room("assembly_line", [p])
+    deal_hands(mut room)
+    assert(room.players[0].hand.len() == 9)
+    assert(room.players[0].deck.len() == 11)
+    assert(room.players[0].discard.len() == 0)
+}
+
+test "curved conveyor rotates only on perpendicular entry" {
+    // Build a 4x3 test board:
+    // Row 0 (CW curve facing S at (1, 0)):
+    //   (0, 0) Conveyor E -> (1, 0) Conveyor S turn="cw" (perpendicular entry -> rotates CW)
+    //   (2, 0) Conveyor S -> (2, 1) Conveyor S turn="cw" (parallel entry -> NO rotation)
+    // Row 1/2 (CCW curve facing N at (1, 2)):
+    //   (0, 2) Conveyor E -> (1, 2) Conveyor N turn="ccw" (perpendicular entry -> rotates CCW)
+    //   (3, 2) Conveyor N -> (3, 1) Conveyor N turn="ccw" (parallel entry -> NO rotation)
+    let tiles: Vec<Tile> = []
+    for y in 0..3 {
+        for x in 0..4 {
+            tiles.push(Tile {
+                x: x
+                y: y
+                kind: .Floor
+                dir: .N
+                turn: ""
+                walls: 0
+                registers: []
+                param: 0
+            })
+        }
+    }
+    // CW perpendicular: (0,0) E -> (1,0) S cw
+    tiles[0] = Tile { x: 0, y: 0, kind: .Conveyor, dir: .E, turn: "", walls: 0, registers: [], param: 0 }
+    tiles[1] = Tile { x: 1, y: 0, kind: .Conveyor, dir: .S, turn: "cw", walls: 0, registers: [], param: 0 }
+    // CW parallel: (2,0) S -> (2,1) S cw
+    tiles[2] = Tile { x: 2, y: 0, kind: .Conveyor, dir: .S, turn: "", walls: 0, registers: [], param: 0 }
+    tiles[6] = Tile { x: 2, y: 1, kind: .Conveyor, dir: .S, turn: "cw", walls: 0, registers: [], param: 0 }
+    // CCW perpendicular: (0,2) E -> (1,2) N ccw
+    tiles[8] = Tile { x: 0, y: 2, kind: .Conveyor, dir: .E, turn: "", walls: 0, registers: [], param: 0 }
+    tiles[9] = Tile { x: 1, y: 2, kind: .Conveyor, dir: .N, turn: "ccw", walls: 0, registers: [], param: 0 }
+    // CCW parallel: (3,2) N -> (3,1) N ccw
+    tiles[11] = Tile { x: 3, y: 2, kind: .Conveyor, dir: .N, turn: "", walls: 0, registers: [], param: 0 }
+    tiles[7] = Tile { x: 3, y: 1, kind: .Conveyor, dir: .N, turn: "ccw", walls: 0, registers: [], param: 0 }
+
+    let b = Board {
+        id: "curve_test"
+        name: "Curve Test"
+        difficulty: "Test"
+        width: 4
+        height: 3
+        checkpoint_count: 1
+        description: "Test board for curved conveyor entry rules."
+        tiles: tiles
+        lasers: []
+    }
+
+    let p_cw_perp = make_test_player(1, "CwPerp", 0, 0, .N)
+    let p_cw_par = make_test_player(2, "CwPar", 2, 0, .N)
+    let p_ccw_perp = make_test_player(3, "CcwPerp", 0, 2, .E)
+    let p_ccw_par = make_test_player(4, "CcwPar", 3, 2, .E)
+    let room = make_test_room("curve_test", [p_cw_perp, p_cw_par, p_ccw_perp, p_ccw_par])
+
+    run_conveyors(mut room, b, 1, false)
+
+    // Perpendicular CW rotates N -> E.
+    assert(room.players[0].robot.x == 1 && room.players[0].robot.y == 0)
+    assert(room.players[0].robot.dir is .E)
+
+    // Parallel CW does NOT rotate (stays N).
+    assert(room.players[1].robot.x == 2 && room.players[1].robot.y == 1)
+    assert(room.players[1].robot.dir is .N)
+
+    // Perpendicular CCW rotates E -> N.
+    assert(room.players[2].robot.x == 1 && room.players[2].robot.y == 2)
+    assert(room.players[2].robot.dir is .N)
+
+    // Parallel CCW does NOT rotate (stays E).
+    assert(room.players[3].robot.x == 3 && room.players[3].robot.y == 1)
+    assert(room.players[3].robot.dir is .E)
+}
+
+test "compute_turn_order_ranks returns 1-based ranks and 0 for lobby or rebooting" {
+    // Assembly Line antenna is at (0, 9) facing N.
+    let p1 = make_test_player(1, "Right", 2, 9, .N)   // dist 2, East -> rank 2
+    let p2 = make_test_player(2, "Ahead", 0, 7, .N)   // dist 2, straight N -> rank 1 (wait: p3 closer!)
+    let p3 = make_test_player(3, "Close", 1, 9, .N)   // dist 1 -> rank 1
+    let p4 = make_test_player(4, "Reboot", 0, 8, .E)
+    p4.robot.rebooting = true
+
+    let room = make_test_room("assembly_line", [p1, p2, p3, p4])
+    room.phase = "lobby"
+    let lobby_ranks = compute_turn_order_ranks(room)
+    assert(lobby_ranks.len() == 4)
+    assert(lobby_ranks[0] == 0 && lobby_ranks[1] == 0 && lobby_ranks[2] == 0 && lobby_ranks[3] == 0)
+
+    room.phase = "programming"
+    let ranks = compute_turn_order_ranks(room)
+    assert(ranks[2] == 1) // Close (dist 1)
+    assert(ranks[1] == 2) // Ahead (dist 2, straight N)
+    assert(ranks[0] == 3) // Right (dist 2, East)
+    assert(ranks[3] == 0) // Rebooting
+}
+
+test "card_reveal emitted strictly before card with pre-move snapshot" {
+    let p = make_test_player(1, "Flash", 3, 8, .N)
+    p.locked_program = [make_card(1, .Move2)]
+    let room = make_test_room("assembly_line", [p])
+    execute_round(mut room)
+
+    let rev_opt = find_first_event(room.last_round_events, 1, "card_reveal")
+    let card_opt = find_first_event(room.last_round_events, 1, "card")
+    assert(rev_opt is .Some(_))
+    assert(card_opt is .Some(_))
+    let .Some(ri) = rev_opt else { return }
+    let .Some(ci) = card_opt else { return }
+    assert(ri < ci)
+    assert(room.last_round_events[ri].actor_id == 1)
+    assert(room.last_round_events[ri].card_kind == "move2")
+    // Pre-move snapshot must still be at (3, 8) before Move2 executes to (3, 6).
+    assert(room.last_round_events[ri].robots[0].x == 3)
+    assert(room.last_round_events[ri].robots[0].y == 8)
+    assert(room.last_round_events[ri].robots[0].turn_order == 1)
+    assert(room.last_round_events[ci].robots[0].x == 3)
+    assert(room.last_round_events[ci].robots[0].y == 6)
+}
+
+test "fall_off emitted with signed off-edge and pit coordinates before reboot" {
+    // Off-edge fall: (0, 7) moving W -> (-1, 7) strictly before reboot.
+    let edge = make_test_player(1, "EdgeFall", 0, 7, .W)
+    edge.locked_program = [make_card(1, .Move1)]
+    let r1 = make_test_room("assembly_line", [edge])
+    execute_round(mut r1)
+
+    let fall1_opt = find_first_event(r1.last_round_events, 1, "fall_off")
+    assert(fall1_opt is .Some(_))
+    let .Some(fi1) = fall1_opt else { return }
+    assert(r1.last_round_events[fi1].actor_id == 1)
+    assert(r1.last_round_events[fi1].robots[0].x == -1)
+    assert(r1.last_round_events[fi1].robots[0].y == 7)
+    // Next event is the reboot onto (0, 8).
+    assert(fi1 + 1 < r1.last_round_events.len())
+    assert(r1.last_round_events[fi1 + 1].robots[0].x == 0)
+    assert(r1.last_round_events[fi1 + 1].robots[0].y == 8)
+    assert(r1.last_round_events[fi1 + 1].robots[0].rebooting)
+
+    // Pit fall: Assembly Line pit at (0, 0); step from (1, 0) W -> (0, 0) before reboot.
+    let pit = make_test_player(1, "PitFall", 1, 0, .W)
+    pit.locked_program = [make_card(2, .Move1)]
+    let r2 = make_test_room("assembly_line", [pit])
+    execute_round(mut r2)
+
+    let fall2_opt = find_first_event(r2.last_round_events, 1, "fall_off")
+    assert(fall2_opt is .Some(_))
+    let .Some(fi2) = fall2_opt else { return }
+    assert(r2.last_round_events[fi2].robots[0].x == 0)
+    assert(r2.last_round_events[fi2].robots[0].y == 0)
+    assert(fi2 + 1 < r2.last_round_events.len())
+    assert(r2.last_round_events[fi2 + 1].robots[0].x == 0)
+    assert(r2.last_round_events[fi2 + 1].robots[0].y == 8)
+    assert(r2.last_round_events[fi2 + 1].robots[0].rebooting)
+}
+
+test "mixed fault supply deck deals on lasers and reboots and recycles executed faults" {
+    let b_opt = get_board("crossfire_foundry")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Board laser (11, 6) W strength 2 hits target at (9, 6).
+    let target = make_test_player(1, "Victim", 9, 6, .N)
+    let room = make_test_room("crossfire_foundry", [target])
+    // Top of fault_deck (popped first) is RebootFault, then ShortCircuit.
+    room.fault_deck = [
+        make_card(901, .ShortCircuit),
+        make_card(902, .RebootFault),
+    ]
+    run_board_lasers(mut room, b, 1)
+    assert(room.fault_deck.len() == 0)
+    // RebootFault went to discard; ShortCircuit jammed into Register 1.
+    assert(room.players[0].discard.len() == 1)
+    assert(room.players[0].discard[0].kind is .RebootFault)
+    assert(room.players[0].jammed_registers.len() == 1)
+    assert(room.players[0].jammed_registers[0].register == 1)
+    assert(room.players[0].jammed_registers[0].card.kind is .ShortCircuit)
+    assert(room.last_round_events[0].message.contains("Reboot Fault"))
+    assert(room.last_round_events[0].message.contains("Short Circuit"))
+    assert(room.last_round_events[0].message.contains("jammed R1"))
+
+    // Robot laser draws FeedbackLoop from fault_deck.
+    let shooter = make_test_player(1, "Shooter", 2, 8, .E)
+    let hit = make_test_player(2, "Target", 5, 8, .N)
+    let r2 = make_test_room("assembly_line", [shooter, hit])
+    r2.fault_deck = [make_card(903, .FeedbackLoop)]
+    let al_opt = get_board("assembly_line")
+    assert(al_opt is .Some(_))
+    let .Some(al) = al_opt else { return }
+    run_robot_lasers(mut r2, al, 1)
+    assert(r2.fault_deck.len() == 0)
+    assert(r2.players[1].discard.len() == 1)
+    assert(r2.players[1].discard[0].kind is .FeedbackLoop)
+    assert(r2.last_round_events[0].message.contains("Feedback Loop"))
+
+    // Reboot draws 2 cards from fault_deck (ShortCircuit + FeedbackLoop).
+    let fallen = make_test_player(1, "Fallen", 1, 0, .W)
+    fallen.locked_program = [make_card(1, .Move1)]
+    let r3 = make_test_room("assembly_line", [fallen])
+    r3.fault_deck = [
+        make_card(904, .FeedbackLoop),
+        make_card(905, .ShortCircuit),
+    ]
+    execute_round(mut r3)
+    assert(r3.fault_deck.len() == 0)
+    assert(r3.players[0].faults_count == 2)
+
+    // Executing a Fault card returns it back into fault_deck.
+    let exec_p = make_test_player(1, "Cleaner", 3, 8, .N)
+    exec_p.deck = [make_card(20, .Move1)]
+    exec_p.locked_program = [make_card(906, .Glitch)]
+    let r4 = make_test_room("assembly_line", [exec_p])
+    r4.fault_deck = []
+    execute_round(mut r4)
+    assert(r4.fault_deck.len() == 1)
+    assert(r4.fault_deck[0].id == 906)
+}
+
+test "purge_fault and purge_glitch remove any fault card and return to supply" {
+    let p = make_test_player(1, "Purger", 3, 8, .N)
+    p.robot.energy = 2
+    p.hand = [make_card(50, .RebootFault), make_card(51, .ShortCircuit), make_card(52, .Move1)]
+    let room = make_test_room("assembly_line", [p])
+    room.fault_deck = []
+
+    let ok1 = spend_energy_action(mut room, 1, "purge_fault", 50, 0)
+    assert(ok1 is .Ok(_))
+    assert(room.players[0].robot.energy == 1)
+    assert(room.fault_deck.len() == 1)
+    assert(room.players[0].faults_count == 1)
+
+    // Legacy action name "purge_glitch" also purges any Fault card.
+    let ok2 = spend_energy_action(mut room, 1, "purge_glitch", 51, 0)
+    assert(ok2 is .Ok(_))
+    assert(room.players[0].robot.energy == 0)
+    assert(room.fault_deck.len() == 2)
+    assert(room.players[0].faults_count == 0)
+}
+
+test "sabotage energy actions enforce mode, target, and energy costs" {
+    let attacker = make_test_player(1, "Attacker", 3, 8, .N)
+    let target = make_test_player(2, "Opponent", 5, 8, .N)
+    attacker.robot.energy = 7
+    let room = make_test_room("assembly_line", [attacker, target])
+
+    // Fails when Sabotage Mode is disabled.
+    room.sabotage_enabled = false
+    let off_res = spend_energy_action(mut room, 1, "sabotage_short_circuit", 0, 2)
+    assert(off_res is .Err(_))
+
+    // Enable Sabotage Mode.
+    room.sabotage_enabled = true
+
+    // Reject self-targeting.
+    let self_res = spend_energy_action(mut room, 1, "sabotage_short_circuit", 0, 1)
+    assert(self_res is .Err(_))
+
+    // Short Circuit (2E) jams into an open register.
+    let s1 = spend_energy_action(mut room, 1, "sabotage_short_circuit", 0, 2)
+    assert(s1 is .Ok(_))
+    assert(room.players[0].robot.energy == 5)
+    assert(room.players[1].jammed_registers.len() == 1)
+    assert(room.players[1].jammed_registers[0].card.kind is .ShortCircuit)
+    assert(room.last_notice.contains("Attacker sabotaged Opponent with Short Circuit (jammed R"))
+
+    // Feedback Loop (2E).
+    let s2 = spend_energy_action(mut room, 1, "sabotage_feedback_loop", 0, 2)
+    assert(s2 is .Ok(_))
+    assert(room.players[0].robot.energy == 3)
+    assert(room.players[1].discard.len() == 1)
+    assert(room.players[1].discard[0].kind is .FeedbackLoop)
+    assert(room.last_notice == "Attacker sabotaged Opponent with Feedback Loop!")
+
+    // Reboot Fault (3E).
+    let s3 = spend_energy_action(mut room, 1, "sabotage_reboot_fault", 0, 2)
+    assert(s3 is .Ok(_))
+    assert(room.players[0].robot.energy == 0)
+    assert(room.players[1].discard.len() == 2)
+    assert(room.players[1].discard[1].kind is .RebootFault)
+    assert(room.players[1].faults_count == 3)
+    assert(room.last_notice == "Attacker sabotaged Opponent with Reboot Fault!")
+
+    // Insufficient energy rejected.
+    let no_e = spend_energy_action(mut room, 1, "sabotage_short_circuit", 0, 2)
+    assert(no_e is .Err(_))
+
+    // execute_round clears last_notice while preserving jammed_registers.
+    execute_round(mut room)
+    assert(room.last_notice == "")
+    assert(room.players[1].jammed_registers.len() == 1)
+}
+
+test "all 5 short circuit compound move variants" {
+    // Variant 1: Move 2 -> Turn Left: (3, 8) N -> (3, 6) W (avoids GearCw at (4, 6)).
+    let p1 = make_test_player(1, "V1", 3, 8, .N)
+    p1.locked_program = [Card { id: 1, kind: .ShortCircuit, priority: 0, variant: 1 }]
+    let r1 = make_test_room("assembly_line", [p1])
+    execute_round(mut r1)
+    assert(r1.players[0].robot.x == 3 && r1.players[0].robot.y == 6)
+    assert(r1.players[0].robot.dir is .W)
+
+    // Variant 2: Back 3 -> Turn Right: (4, 5) N -> (4, 8) E.
+    let p2 = make_test_player(1, "V2", 4, 5, .N)
+    p2.locked_program = [Card { id: 2, kind: .ShortCircuit, priority: 0, variant: 2 }]
+    let r2 = make_test_room("assembly_line", [p2])
+    execute_round(mut r2)
+    assert(r2.players[0].robot.x == 4 && r2.players[0].robot.y == 8)
+    assert(r2.players[0].robot.dir is .E)
+
+    // Variant 3: Turn Left -> Move 2: (5, 7) N -> face W -> (3, 7) W.
+    let p3 = make_test_player(1, "V3", 5, 7, .N)
+    p3.locked_program = [Card { id: 3, kind: .ShortCircuit, priority: 0, variant: 3 }]
+    let r3 = make_test_room("assembly_line", [p3])
+    execute_round(mut r3)
+    assert(r3.players[0].robot.x == 3 && r3.players[0].robot.y == 7)
+    assert(r3.players[0].robot.dir is .W)
+
+    // Variant 4: Turn Right -> Move 2: (3, 7) N -> face E -> (5, 7) E.
+    let p4 = make_test_player(1, "V4", 3, 7, .N)
+    p4.locked_program = [Card { id: 4, kind: .ShortCircuit, priority: 0, variant: 4 }]
+    let r4 = make_test_room("assembly_line", [p4])
+    execute_round(mut r4)
+    assert(r4.players[0].robot.x == 5 && r4.players[0].robot.y == 7)
+    assert(r4.players[0].robot.dir is .E)
+
+    // Variant 5: U-Turn -> Move 2: (3, 6) N -> face S -> (3, 8) S.
+    let p5 = make_test_player(1, "V5", 3, 6, .N)
+    p5.locked_program = [Card { id: 5, kind: .ShortCircuit, priority: 0, variant: 5 }]
+    let r5 = make_test_room("assembly_line", [p5])
+    execute_round(mut r5)
+    assert(r5.players[0].robot.x == 3 && r5.players[0].robot.y == 8)
+    assert(r5.players[0].robot.dir is .S)
+}
+
+test "laser damage in register 3 jams short circuit across cleanup and purge clears it" {
+    let b_opt = get_board("crossfire_foundry")
+    assert(b_opt is .Some(_))
+    let .Some(b) = b_opt else { return }
+
+    // Hit victim at (9, 6) on Register 3 with crossfire_foundry laser (strength 2).
+    // Card 1 popped is ShortCircuit (jammed R3); card 2 popped is fallback Glitch in discard.
+    let victim = make_test_player(1, "Zapped", 9, 6, .N)
+    victim.locked_program = [make_card(10, .PowerUp)]
+    let room = make_test_room("crossfire_foundry", [victim])
+    room.fault_deck = [
+        Card { id: 777, kind: .ShortCircuit, priority: 0, variant: 3 },
+    ]
+    run_board_lasers(mut room, b, 3)
+    assert(room.players[0].jammed_registers.len() == 1)
+    assert(room.players[0].jammed_registers[0].register == 3)
+    assert(room.players[0].jammed_registers[0].card.id == 777)
+
+    // Run a round on assembly_line (no lasers hit (3, 8)) and confirm jammed_registers survives Phase 3 Cleanup!
+    room.board_id = "assembly_line"
+    room.players[0].robot.x = 3
+    room.players[0].robot.y = 8
+    room.players[0].robot.dir = .N
+    room.players[0].robot.energy = 2
+    room.fault_deck = []
+    execute_round(mut room)
+    assert(room.players[0].jammed_registers.len() == 1)
+    assert(room.players[0].jammed_registers[0].register == 3)
+    assert(room.players[0].jammed_registers[0].card.id == 777)
+    // 1 jammed ShortCircuit + 1 fallback Glitch from strength-2 laser.
+    assert(room.players[0].faults_count == 2)
+
+    // Now purge the jammed Short Circuit for 1E and confirm it returns to fault_deck!
+    let ok = spend_energy_action(mut room, 1, "purge_fault", 777, 0)
+    assert(ok is .Ok(_))
+    assert(room.players[0].jammed_registers.len() == 0)
+    assert(room.players[0].robot.energy == 2) // 2 + 1 (PowerUp) - 1 (purge)
+    assert(room.fault_deck.len() == 1)
+    assert(room.fault_deck[0].id == 777)
+    assert(room.players[0].faults_count == 1)
+}
+
+test "consecutive glitch draws collapse into single Glitch - Action reveal" {
+    // 1. Single Glitch -> Turn Left on top of deck.
+    let p1 = make_test_player(1, "Bot Delta", 3, 8, .N)
+    p1.deck = [make_card(101, .TurnLeft)]
+    p1.locked_program = [make_card(1, .Glitch)]
+    let r1 = make_test_room("assembly_line", [p1])
+    execute_round(mut r1)
+
+    let rev_count: u64 = 0
+    let card_count: u64 = 0
+    let rev_idx: u64 = 0
+    let card_idx: u64 = 0
+    for i in 0..r1.last_round_events.len() {
+        let ev = r1.last_round_events[i]
+        if ev.register == 1 && ev.sub_step == "card_reveal" {
+            rev_count += 1
+            rev_idx = i
+        }
+        if ev.register == 1 && ev.sub_step == "card" {
+            card_count += 1
+            card_idx = i
+            assert(!ev.message.contains("triggers Glitch"))
+        }
+    }
+    assert(rev_count == 1)
+    assert(card_count == 1)
+    assert(r1.last_round_events[rev_idx].source_card_kind == "glitch")
+    assert(r1.last_round_events[rev_idx].card_kind == "turn_left")
+    assert(r1.last_round_events[rev_idx].message == "Bot Delta: Glitch - Turn Left")
+    assert(r1.last_round_events[card_idx].source_card_kind == "glitch")
+    assert(r1.last_round_events[card_idx].card_kind == "turn_left")
+    assert(r1.last_round_events[card_idx].message.contains("Glitch - "))
+    assert(r1.players[0].robot.dir is .W)
+
+    // 2. Glitch -> Glitch -> Move 1 (deck is LIFO: push Move1 bottom, Glitch top).
+    let p2 = make_test_player(1, "ChainBot", 3, 8, .N)
+    p2.deck = [make_card(201, .Move1), make_card(202, .Glitch)]
+    p2.locked_program = [make_card(2, .Glitch)]
+    let r2 = make_test_room("assembly_line", [p2])
+    execute_round(mut r2)
+
+    let rev2_count: u64 = 0
+    let card2_count: u64 = 0
+    let rev2_idx: u64 = 0
+    let card2_idx: u64 = 0
+    for i in 0..r2.last_round_events.len() {
+        let ev = r2.last_round_events[i]
+        if ev.register == 1 && ev.sub_step == "card_reveal" {
+            rev2_count += 1
+            rev2_idx = i
+        }
+        if ev.register == 1 && ev.sub_step == "card" {
+            card2_count += 1
+            card2_idx = i
+        }
+    }
+    assert(rev2_count == 1)
+    assert(card2_count == 1)
+    assert(r2.last_round_events[rev2_idx].source_card_kind == "glitch")
+    assert(r2.last_round_events[rev2_idx].card_kind == "move1")
+    assert(r2.last_round_events[rev2_idx].message == "ChainBot: Glitch - Move 1")
+    assert(r2.last_round_events[card2_idx].source_card_kind == "glitch")
+    assert(r2.last_round_events[card2_idx].card_kind == "move1")
+    assert(r2.players[0].robot.x == 3 && r2.players[0].robot.y == 7)
+    assert(r2.players[0].faults_count == 0) // Both Glitches returned to supply!
+}

@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+import {
+  renderBoardPreviewSvg,
+  renderBoardSvg,
+  renderPlayerBadgeSvg,
+  renderTileLegendSvg,
+} from "./svg-board";
+import {
+  WALL_EAST,
+  WALL_NORTH,
+  WALL_SOUTH,
+  WALL_WEST,
+  type BoardView,
+  type PlayerPublicView,
+  type TileKind,
+} from "./types";
+
+const ALL_TILE_KINDS: TileKind[] = [
+  "floor",
+  "pit",
+  "conveyor",
+  "express_conveyor",
+  "gear_cw",
+  "gear_ccw",
+  "push_panel",
+  "energy",
+  "reboot",
+  "antenna",
+  "spawn",
+  "checkpoint",
+];
+
+function makeSampleBoard(): BoardView {
+  return {
+    id: "test_foundry",
+    name: "Test Foundry",
+    difficulty: "Intermediate",
+    width: 4,
+    height: 3,
+    checkpoint_count: 2,
+    description: "Compact test arena covering every tile type.",
+    tiles: ALL_TILE_KINDS.map((kind, i) => ({
+      x: i % 4,
+      y: Math.floor(i / 4),
+      kind,
+      dir: kind === "conveyor" ? "E" : kind === "express_conveyor" ? "S" : "N",
+      turn: kind === "conveyor" ? "cw" : kind === "express_conveyor" ? "ccw" : "",
+      walls:
+        i === 0
+          ? WALL_NORTH | WALL_WEST
+          : i === 3
+            ? WALL_EAST | WALL_SOUTH
+            : 0,
+      registers: kind === "push_panel" ? [2, 4] : [],
+      param: kind === "checkpoint" ? 2 : kind === "spawn" ? 3 : 0,
+    })),
+    lasers: [
+      { x: 0, y: 1, dir: "E", strength: 2 },
+      { x: 3, y: 0, dir: "S", strength: 1 },
+    ],
+  };
+}
+
+function makeSamplePlayers(): PlayerPublicView[] {
+  return [
+    {
+      id: 1,
+      name: "Alice",
+      color_id: 0,
+      is_bot: false,
+      x: 0,
+      y: 0,
+      dir: "E",
+      energy: 3,
+      next_checkpoint: 1,
+      rebooting: false,
+      locked: false,
+      hand_count: 9,
+      deck_count: 11,
+      discard_count: 0,
+      faults_count: 0,
+      turn_order: 1,
+    },
+    {
+      id: 2,
+      name: "Bot-7",
+      color_id: 1,
+      is_bot: true,
+      x: 2,
+      y: 1,
+      dir: "W",
+      energy: 1,
+      next_checkpoint: 2,
+      rebooting: true,
+      locked: true,
+      hand_count: 9,
+      deck_count: 8,
+      discard_count: 3,
+      faults_count: 2,
+      turn_order: 2,
+    },
+  ];
+}
+
+describe("svg-board", () => {
+  it("renders all 12 tile kinds, layer groups, walls, emitters, robots, and laser beams", () => {
+    const svg = renderBoardSvg({
+      board: makeSampleBoard(),
+      players: makeSamplePlayers(),
+      snapshot: [
+        {
+          id: 1,
+          x: 1,
+          y: 0,
+          dir: "S",
+          energy: 4,
+          next_checkpoint: 2,
+          rebooting: false,
+          faults_count: 1,
+        },
+      ],
+      beams: [
+        { x1: 0, y1: 1, x2: 2, y2: 1, kind: "board", shooter_id: -1 },
+        { x1: 1, y1: 0, x2: 1, y2: 2, kind: "robot", shooter_id: 1 },
+      ],
+      activeActorId: 1,
+      selfId: 1,
+      showCoords: true,
+    });
+
+    expect(svg.startsWith("<svg ")).toBe(true);
+    expect(svg.endsWith("</svg>")).toBe(true);
+    expect(svg).toContain('class="arena-svg"');
+    expect(svg).toContain('data-board-id="test_foundry"');
+    expect(svg).toContain('class="layer-coords"');
+    expect(svg).toContain('class="layer-tiles"');
+    expect(svg).toContain('class="layer-emitters"');
+    expect(svg).toContain('class="layer-effects"');
+    expect(svg).toContain('class="layer-robots"');
+    expect(svg).toContain('class="layer-labels"');
+    expect(svg).toContain('aria-label="Test Foundry factory arena (4 by 3)"');
+    // Curved conveyor orientation: cw enters from x=64 (ctrl=38, dot=51); ccw enters from x=0 (ctrl=26, dot=13)
+    expect(svg).toContain("M 64 32 Q 38 32 32 10");
+    expect(svg).toContain('cx="51" cy="32"');
+    expect(svg).toContain("M 0 32 Q 26 32 32 10");
+    expect(svg).toContain('cx="13" cy="32"');
+    // Gears: twin symmetric CW arrows and mirrored CCW arrows
+    expect(svg).toContain('class="gear-arrows"');
+    expect(svg).toContain('transform="translate(64 0) scale(-1 1)"');
+    // Bold directional robot nose
+    expect(svg).toContain('class="robot-nose"');
+    expect(svg).toContain('points="32,4 42,20 32,16 22,20"');
+    // Push panel registers label
+    expect(svg).toContain("2 4");
+    // Reboot marker on rebooting bot
+    expect(svg).toContain("REBOOT");
+    // Turn order badges (#1 gold, #2)
+    expect(svg).toContain('class="turn-order-badge is-first" data-turn-order="1"');
+    expect(svg).toContain('class="turn-order-badge" data-turn-order="2"');
+    // Both board and robot laser beams present
+    expect(svg).toContain('data-kind="board"');
+    expect(svg).toContain('data-kind="robot"');
+    expect(svg).toContain('data-robot-id="1"');
+    // No external URLs or raster images (standard SVG xmlns namespace allowed)
+    const withoutXmlns = svg.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+    expect(withoutXmlns).not.toContain("<image");
+    expect(withoutXmlns).not.toContain("http://");
+    expect(withoutXmlns).not.toContain("https://");
+  });
+
+  it("renders board preview SVG both with and without full tile data", () => {
+    const board = makeSampleBoard();
+    const schematic = renderBoardPreviewSvg({
+      id: board.id,
+      name: board.name,
+      difficulty: board.difficulty,
+      width: board.width,
+      height: board.height,
+      checkpoint_count: board.checkpoint_count,
+      description: board.description,
+    });
+    expect(schematic).toContain("<svg");
+    expect(schematic).toContain('aria-label="Test Foundry preview"');
+
+    const fullPreview = renderBoardPreviewSvg(board, board);
+    expect(fullPreview).toContain('aria-label="Test Foundry factory arena (4 by 3)"');
+  });
+
+  it("renders distinct badge SVGs and legend icons for every tile kind", () => {
+    const badge0 = renderPlayerBadgeSvg(0, 28);
+    const badge1 = renderPlayerBadgeSvg(1, 28);
+    expect(badge0).not.toEqual(badge1);
+    expect(badge0).toContain("polygon");
+
+    for (const kind of ALL_TILE_KINDS) {
+      const icon = renderTileLegendSvg(kind, 32);
+      expect(icon).toContain("<svg");
+      expect(icon).toContain("</svg>");
+    }
+  });
+});

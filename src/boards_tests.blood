@@ -1,0 +1,398 @@
+namespace goat
+
+priv fn check_board_invariants(id: str, expected_w: u64, expected_h: u64, expected_cps: u64) {
+    let maybe_b = get_board(id)
+    assert(maybe_b.is_some())
+    let .Some(b) = maybe_b else { return }
+
+    assert(b.width == expected_w)
+    assert(b.height == expected_h)
+    assert(b.checkpoint_count == expected_cps)
+    assert(b.tiles.len() == b.width * b.height)
+
+    let spawn_count: u64 = 0
+    let antenna_count: u64 = 0
+    let reboot_count: u64 = 0
+    let cp_seen: Vec<bool> = Vec.filled(expected_cps, false)
+
+    for i in 0..b.tiles.len() {
+        let t = b.tiles.get_view(i)
+        assert(t.is_some())
+        let .Some(tv) = t else { continue }
+        assert(tv.x < b.width && tv.y < b.height)
+        assert(tv.y * b.width + tv.x == i)
+
+        // Verify internal wall symmetry with adjacent tiles.
+        if tv.y > 0 {
+            let north = b.tiles.get_view((tv.y - 1) * b.width + tv.x)
+            let .Some(nv) = north else { continue }
+            let has_n = (tv.walls & WALL_N) != 0
+            let n_has_s = (nv.walls & WALL_S) != 0
+            assert(has_n == n_has_s)
+        }
+        if tv.x + 1 < b.width {
+            let east = b.tiles.get_view(tv.y * b.width + (tv.x + 1))
+            let .Some(ev) = east else { continue }
+            let has_e = (tv.walls & WALL_E) != 0
+            let e_has_w = (ev.walls & WALL_W) != 0
+            assert(has_e == e_has_w)
+        }
+
+        match tv.kind {
+            .Spawn => {
+                assert(tv.param >= 1 && tv.param <= 6)
+                spawn_count += 1
+            }
+            .Antenna => { antenna_count += 1 }
+            .Reboot => { reboot_count += 1 }
+            .Checkpoint => {
+                assert(tv.param >= 1 && tv.param <= expected_cps)
+                cp_seen[tv.param - 1] = true
+            }
+            .PushPanel => {
+                assert(!tv.registers.is_empty())
+                for r in 0..tv.registers.len() {
+                    let reg = tv.registers[r]
+                    assert(reg >= 1 && reg <= 5)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    assert(spawn_count >= 6)
+    assert(antenna_count == 1)
+    assert(reboot_count == 1)
+    for c in 0..expected_cps {
+        assert(cp_seen[c])
+    }
+
+    // Check board laser bounds and strength.
+    assert(b.lasers.len() >= 1)
+    for i in 0..b.lasers.len() {
+        let l = b.lasers[i]
+        assert(l.x < b.width && l.y < b.height)
+        assert(l.strength >= 1 && l.strength <= 3)
+        let tile = b.tiles.get_view(l.y * b.width + l.x)
+        let .Some(lt) = tile else { continue }
+        assert(lt.kind != .Pit)
+        assert(lt.kind != .Spawn)
+    }
+
+    // Verify BoardView conversion preserves counts.
+    let v = board_to_view(b)
+    assert(v.tiles.len() == b.tiles.len())
+    assert(v.lasers.len() == b.lasers.len())
+}
+
+test "board_invariants_all_three_arenas" {
+    let summaries = list_board_summaries()
+    assert(summaries.len() == 3)
+    assert(get_board("does_not_exist").is_none())
+
+    check_board_invariants("assembly_line", 10, 10, 3)
+    check_board_invariants("crossfire_foundry", 12, 10, 3)
+    check_board_invariants("pitfall_gauntlet", 12, 10, 4)
+}
+
+test "starter_deck_counts_and_ids" {
+    let next_id: u64 = 100
+    let deck = build_starter_deck(mut next_id)
+    assert(deck.len() == 20)
+    assert(next_id == 120)
+
+    let move1: u64 = 0
+    let move2: u64 = 0
+    let move3: u64 = 0
+    let backup: u64 = 0
+    let turn_l: u64 = 0
+    let turn_r: u64 = 0
+    let u_turn: u64 = 0
+    let power_up: u64 = 0
+    let again: u64 = 0
+
+    for i in 0..deck.len() {
+        let c = deck[i]
+        assert(c.id == 100 + i)
+        assert(!card_is_fault(c.kind))
+        match c.kind {
+            .Move1 => { move1 += 1 }
+            .Move2 => { move2 += 1 }
+            .Move3 => { move3 += 1 }
+            .BackUp => { backup += 1 }
+            .TurnLeft => { turn_l += 1 }
+            .TurnRight => { turn_r += 1 }
+            .UTurn => { u_turn += 1 }
+            .PowerUp => { power_up += 1 }
+            .Again => { again += 1 }
+            _ => assert(false)
+        }
+    }
+
+    assert(move1 == 5)
+    assert(move2 == 3)
+    assert(move3 == 1)
+    assert(backup == 1)
+    assert(turn_l == 3)
+    assert(turn_r == 3)
+    assert(u_turn == 1)
+    assert(power_up == 1)
+    assert(again == 2)
+}
+
+test "fault_cards_canonical_names_and_clean_terminology" {
+    let faults: Vec<CardKind> = [
+        .Glitch
+        .ShortCircuit
+        .RebootFault
+        .FeedbackLoop
+    ]
+    let expected_keys: Vec<str> = [
+        "glitch"
+        "short_circuit"
+        "reboot_fault"
+        "feedback_loop"
+    ]
+    let expected_names: Vec<str> = [
+        "Glitch"
+        "Short Circuit"
+        "Reboot Fault"
+        "Feedback Loop"
+    ]
+    for i in 0..faults.len() {
+        let k = faults[i]
+        assert(card_is_fault(k))
+        assert(card_kind_to_str(k) == expected_keys[i])
+        assert(card_name(k) == expected_names[i])
+    }
+}
+
+test "dir_roundtrip_and_join_code_alphabet" {
+    let dirs: Vec<Dir> = [.N, .E, .S, .W]
+    for i in 0..dirs.len() {
+        let d = dirs[i]
+        let s = dir_to_str(d)
+        let back = str_to_dir(s)
+        assert(back == .Some(d))
+    }
+    assert(str_to_dir("X").is_none())
+
+    let rng = Rng.new(42)
+    let alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in 0..20 {
+        let code = generate_join_code(mut rng)
+        assert(code.len() == 5)
+        for j in 0..code.len() {
+            let ch = code[j..j + 1]
+            assert(alphabet.contains(ch))
+        }
+    }
+}
+
+test "shuffle_cards_preserves_length_and_changes_order" {
+    let next_id: u64 = 1
+    let deck = build_starter_deck(mut next_id)
+    let rng = Rng.new(12345)
+    shuffle_cards(mut deck, mut rng)
+    assert(deck.len() == 20)
+    let moved: bool = false
+    for i in 0..deck.len() {
+        if deck[i].id != 1 + i {
+            moved = true
+        }
+    }
+    assert(moved)
+}
+
+test "json_dto_roundtrip_smoke" {
+    let req = CreateGameReq { host_name: "Alice", board_id: "assembly_line" }
+    let encoded = std.json.encode(req)
+    assert(encoded.contains("assembly_line"))
+    assert(encoded.contains("\"mode\":\"standard\""))
+    let decoded = std.json.decode<CreateGameReq>(encoded)?
+    assert(decoded.host_name == "Alice")
+    assert(decoded.mode == "standard")
+
+    // Verify omitted fields with defaults decode properly in CreateGameReq.
+    let stream_req = std.json.decode<CreateGameReq>("{\"board_id\":\"crossfire_foundry\"}")?
+    assert(stream_req.host_name == "")
+    assert(stream_req.board_id == "crossfire_foundry")
+    assert(stream_req.mode == "standard")
+
+    let explicit_stream = std.json.decode<CreateGameReq>("{\"board_id\":\"pitfall_gauntlet\",\"mode\":\"stream\"}")?
+    assert(explicit_stream.host_name == "")
+    assert(explicit_stream.mode == "stream")
+
+    // Verify JoinResponseView & ClientGameView carry mode, is_display_host, and role defaults.
+    let empty_board = BoardView {
+        id: "assembly_line"
+        name: "Assembly Line"
+        difficulty: "Beginner"
+        width: 10
+        height: 10
+        checkpoint_count: 3
+        description: "Test"
+        tiles: []
+        lasers: []
+    }
+    let view = ClientGameView {
+        code: "K7M4P"
+        version: 1
+        phase: "lobby"
+        round: 0
+        board: empty_board
+        available_boards: []
+        self_id: -1
+        host_id: 0
+        winner_id: -1
+        winner_name: ""
+        players: []
+        hand: []
+        locked_program: []
+        last_round_num: 0
+        last_round_events: []
+        mode: "stream"
+        is_display_host: true
+    }
+    let join_resp = JoinResponseView {
+        code: "K7M4P"
+        player_id: 0
+        token: "disp_tok"
+        state: view
+        role: "display"
+    }
+    let join_json = std.json.encode(join_resp)
+    assert(join_json.contains("\"role\":\"display\""))
+    assert(join_json.contains("\"mode\":\"stream\""))
+    assert(join_json.contains("\"is_display_host\":true"))
+    let join_dec = std.json.decode<JoinResponseView>(join_json)?
+    assert(join_dec.role == "display")
+    assert(join_dec.state.mode == "stream")
+    assert(join_dec.state.is_display_host == true)
+
+    let e_req = std.json.decode<EnergyReq>("{\"token\":\"abc\",\"action\":\"buy_card\"}")?
+    assert(e_req.card_id == 0)
+
+    // Verify signed off-edge RobotSnapView coordinates and turn_order defaults.
+    let fall_snap = RobotSnapView {
+        id: 2
+        x: -1
+        y: 4
+        dir: "W"
+        energy: 1
+        next_checkpoint: 2
+        rebooting: false
+        faults_count: 1
+        turn_order: 1
+    }
+    let snap_json = std.json.encode(fall_snap)
+    assert(snap_json.contains("\"x\":-1"))
+    assert(snap_json.contains("\"turn_order\":1"))
+    let snap_dec = std.json.decode<RobotSnapView>(snap_json)?
+    assert(snap_dec.x == -1)
+    assert(snap_dec.y == 4)
+    assert(snap_dec.turn_order == 1)
+
+    let snap_default = std.json.decode<RobotSnapView>("{\"id\":3,\"x\":10,\"y\":2,\"dir\":\"E\",\"energy\":0,\"next_checkpoint\":1,\"rebooting\":false,\"faults_count\":0}")?
+    assert(snap_default.x == 10)
+    assert(snap_default.turn_order == 0)
+
+    let pub_player = PlayerPublicView {
+        id: 1
+        name: "Bot"
+        color_id: 0
+        is_bot: true
+        x: 2
+        y: 8
+        dir: "N"
+        energy: 0
+        next_checkpoint: 1
+        rebooting: false
+        locked: true
+        hand_count: 4
+        deck_count: 11
+        discard_count: 0
+        faults_count: 0
+        turn_order: 2
+    }
+    let pp_json = std.json.encode(pub_player)
+    assert(pp_json.contains("\"turn_order\":2"))
+    let pp_dec = std.json.decode<PlayerPublicView>(pp_json)?
+    assert(pp_dec.turn_order == 2)
+
+    // Verify CreateGameReq.sabotage_enabled, EnergyReq.target_id, and OptionsReq defaults/roundtrip.
+    assert(stream_req.sabotage_enabled == false)
+    let sab_req = std.json.decode<CreateGameReq>("{\"board_id\":\"assembly_line\",\"sabotage_enabled\":true}")?
+    assert(sab_req.sabotage_enabled == true)
+
+    assert(e_req.target_id == 0)
+    let sab_energy = std.json.decode<EnergyReq>("{\"token\":\"t\",\"action\":\"sabotage_short_circuit\",\"target_id\":4}")?
+    assert(sab_energy.target_id == 4)
+    assert(sab_energy.card_id == 0)
+
+    let opt_req = OptionsReq { token: "host_tok", sabotage_enabled: true }
+    let opt_json = std.json.encode(opt_req)
+    assert(opt_json.contains("\"sabotage_enabled\":true"))
+    assert(opt_json.contains("\"stream_delay_sec\":0"))
+    let opt_dec = std.json.decode<OptionsReq>(opt_json)?
+    assert(opt_dec.token == "host_tok")
+    assert(opt_dec.sabotage_enabled == true)
+    assert(opt_dec.stream_delay_sec == 0)
+
+    let delay_opt = std.json.decode<OptionsReq>("{\"token\":\"host_tok\",\"stream_delay_sec\":5}")?
+    assert(delay_opt.sabotage_enabled == false)
+    assert(delay_opt.stream_delay_sec == 5)
+}
+
+test "fault_supply_counts_distinct_ids_and_shuffled" {
+    let next_id: u64 = 500
+    let rng = Rng.new(98765)
+    let supply = build_fault_supply(mut next_id, mut rng)
+    assert(supply.len() == 42)
+    assert(next_id == 542)
+
+    let glitches: u64 = 0
+    let shorts: u64 = 0
+    let loops: u64 = 0
+    let reboots: u64 = 0
+    let seen_ids: Set<u64> = Set.new()
+    let seen_sc_variants: Set<u64> = Set.new()
+
+    for i in 0..supply.len() {
+        let c = supply[i]
+        assert(c.priority == 0)
+        assert(card_is_fault(c.kind))
+        assert(c.id >= 500 && c.id < 542)
+        assert(seen_ids.insert(c.id))
+        match c.kind {
+            .Glitch => {
+                assert(c.variant == 0)
+                glitches += 1
+            }
+            .ShortCircuit => {
+                assert(c.variant >= 1 && c.variant <= 5)
+                assert(seen_sc_variants.insert(c.variant))
+                let cv = card_to_view(c)
+                assert(cv.variant == c.variant)
+                assert(cv.detail == short_circuit_detail(c.variant))
+                shorts += 1
+            }
+            .FeedbackLoop => {
+                assert(c.variant == 0)
+                loops += 1
+            }
+            .RebootFault => {
+                assert(c.variant == 0)
+                reboots += 1
+            }
+            _ => assert(false)
+        }
+    }
+
+    assert(seen_ids.len() == 42)
+    assert(seen_sc_variants.len() == 5)
+    assert(glitches == 30)
+    assert(shorts == 5)
+    assert(loops == 4)
+    assert(reboots == 3)
+}

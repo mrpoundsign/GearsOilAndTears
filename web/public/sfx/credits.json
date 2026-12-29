@@ -1,0 +1,172 @@
+{
+  "updated": "2026-12-28",
+  "format": "ogg",
+  "packs": [
+    {
+      "id": "kenney-interface-sounds",
+      "name": "Interface Sounds",
+      "author": "Kenney",
+      "license": "CC0 1.0 Universal",
+      "spdx": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source_url": "https://kenney.nl/assets/interface-sounds",
+      "notes": "Public domain dedication verified from included License.txt."
+    },
+    {
+      "id": "kenney-digital-audio",
+      "name": "Digital Audio",
+      "author": "Kenney",
+      "license": "CC0 1.0 Universal",
+      "spdx": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source_url": "https://kenney.nl/assets/digital-audio",
+      "notes": "Public domain dedication verified from included License.txt."
+    },
+    {
+      "id": "kenney-impact-sounds",
+      "name": "Impact Sounds",
+      "author": "Kenney",
+      "license": "CC0 1.0 Universal",
+      "spdx": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source_url": "https://kenney.nl/assets/impact-sounds",
+      "notes": "Public domain dedication verified from included License.txt."
+    },
+    {
+      "id": "kenney-sci-fi-sounds",
+      "name": "Sci-Fi Sounds",
+      "author": "Kenney",
+      "license": "CC0 1.0 Universal",
+      "spdx": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source_url": "https://kenney.nl/assets/sci-fi-sounds",
+      "notes": "Public domain dedication verified from CC0-1.0 LICENSE in Boyquotes/kenney-sci-fi-sounds-for-godot mirror of Kenney's official pack."
+    }
+  ],
+  "cues": [
+    {
+      "id": "ui_click",
+      "file": "ui_click.ogg",
+      "label": "UI Click",
+      "pack_id": "kenney-interface-sounds",
+      "original_file": "click_002.ogg",
+      "bytes": 4275
+    },
+    {
+      "id": "card_lock",
+      "file": "card_lock.ogg",
+      "label": "Card Lock-In",
+      "pack_id": "kenney-interface-sounds",
+      "original_file": "confirmation_001.ogg",
+      "bytes": 8968
+    },
+    {
+      "id": "card_reveal",
+      "file": "card_reveal.ogg",
+      "label": "Card Reveal Flash",
+      "pack_id": "kenney-interface-sounds",
+      "original_file": "maximize_001.ogg",
+      "bytes": 12111
+    },
+    {
+      "id": "robot_move",
+      "file": "robot_move.ogg",
+      "label": "Robot Move",
+      "pack_id": "kenney-sci-fi-sounds",
+      "original_file": "door_open_000.ogg",
+      "bytes": 19616
+    },
+    {
+      "id": "robot_turn",
+      "file": "robot_turn.ogg",
+      "label": "Robot Turn",
+      "pack_id": "kenney-interface-sounds",
+      "original_file": "switch_004.ogg",
+      "bytes": 7248
+    },
+    {
+      "id": "conveyor",
+      "file": "conveyor.ogg",
+      "label": "Conveyor Belt",
+      "pack_id": "kenney-sci-fi-sounds",
+      "original_file": "door_close_000.ogg",
+      "bytes": 20369
+    },
+    {
+      "id": "gear",
+      "file": "gear.ogg",
+      "label": "Rotating Gear",
+      "pack_id": "kenney-impact-sounds",
+      "original_file": "impactMetal_light_000.ogg",
+      "bytes": 7651
+    },
+    {
+      "id": "push_panel",
+      "file": "push_panel.ogg",
+      "label": "Push Panel",
+      "pack_id": "kenney-impact-sounds",
+      "original_file": "impactPunch_heavy_000.ogg",
+      "bytes": 11617
+    },
+    {
+      "id": "laser",
+      "file": "laser.ogg",
+      "label": "Laser Beam",
+      "pack_id": "kenney-sci-fi-sounds",
+      "original_file": "laser_small_000.ogg",
+      "bytes": 7286
+    },
+    {
+      "id": "fault",
+      "file": "fault.ogg",
+      "label": "Fault / Sabotage",
+      "pack_id": "kenney-digital-audio",
+      "original_file": "zapTwoTone.ogg",
+      "bytes": 9847
+    },
+    {
+      "id": "fall_reboot",
+      "file": "fall_reboot.ogg",
+      "label": "Fall & Reboot",
+      "pack_id": "kenney-sci-fi-sounds",
+      "original_file": "low_frequency_explosion_000.ogg",
+      "bytes": 14317
+    },
+    {
+      "id": "energy",
+      "file": "energy.ogg",
+      "label": "Energy / Purge",
+      "pack_id": "kenney-digital-audio",
+      "original_file": "powerUp3.ogg",
+      "bytes": 9043
+    },
+    {
+      "id": "checkpoint",
+      "file": "checkpoint.ogg",
+      "label": "Checkpoint",
+      "pack_id": "kenney-digital-audio",
+      "original_file": "threeTone2.ogg",
+      "bytes": 8082
+    },
+    {
+      "id": "win",
+      "file": "win.ogg",
+      "label": "Match Winner",
+      "pack_id": "kenney-interface-sounds",
+      "original_file": "confirmation_002.ogg",
+      "bytes": 14169
+    }
+  ],
+  "original_assets": [
+    {
+      "name": "Arena, Robot, Card & QR SVGs",
+      "author": "GOAT (Gears, Oil And Tears)",
+      "notes": "Procedural geometric vector graphics, zero external images."
+    },
+    {
+      "name": "Round Order & Rules Engine",
+      "author": "GOAT (Gears, Oil And Tears)",
+      "notes": "Written in Blood and TypeScript."
+    }
+  ]
+}

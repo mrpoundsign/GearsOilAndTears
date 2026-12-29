@@ -1,0 +1,521 @@
+namespace goat
+
+priv const ROUTE_STATIC_INDEX: u32 = 1
+priv const ROUTE_STATIC_JS: u32 = 2
+priv const ROUTE_STATIC_CSS: u32 = 3
+priv const ROUTE_STATIC_FAVICON: u32 = 4
+priv const ROUTE_STATIC_JOIN: u32 = 5
+priv const ROUTE_STATIC_STREAM: u32 = 6
+priv const ROUTE_STATIC_START: u32 = 7
+priv const ROUTE_STATIC_SFX: u32 = 8
+priv const ROUTE_STATIC_LICENSES: u32 = 9
+priv const ROUTE_API_HEALTH: u32 = 10
+priv const ROUTE_API_BOARDS: u32 = 11
+priv const ROUTE_API_CREATE: u32 = 12
+priv const ROUTE_API_JOIN: u32 = 13
+priv const ROUTE_API_STATE: u32 = 14
+priv const ROUTE_API_BOTS: u32 = 15
+priv const ROUTE_API_BOARD: u32 = 16
+priv const ROUTE_API_START: u32 = 17
+priv const ROUTE_API_PROGRAM: u32 = 18
+priv const ROUTE_API_ENERGY: u32 = 19
+priv const ROUTE_API_REMATCH: u32 = 20
+priv const ROUTE_API_SPECTATE: u32 = 21
+priv const ROUTE_API_OPTIONS: u32 = 22
+
+priv fn json_error(status: u16, msg: str) -> http.Response {
+    http.Response.json(status, ErrorResponseView { error: msg.clone() })
+}
+
+priv fn room_err_response(err: RoomError) -> http.Response {
+    let status = room_error_status(err)
+    let msg = room_error_message(err)
+    json_error(status, msg)
+}
+
+priv fn decode_req_json<T: std.Json>(req: http.Request) -> Result<T, http.Response> {
+    let body = req.body_bytes()
+    if body.len() == 0 {
+        return .Err(json_error(400, "request body is required"))
+    }
+    let decoded = try {
+        std.json.decode_bytes<T>(body)?
+    } catch {
+        err => {
+            return .Err(json_error(400, "invalid JSON: ${err.format()}"))
+        }
+    }
+    .Ok(move decoded)
+}
+
+priv fn is_safe_sfx_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0 || n > 64 {
+        return false
+    }
+    if name.byte(0) == '.' {
+        return false
+    }
+    if name.contains("..") || name.contains("/") || name.contains("\\") {
+        return false
+    }
+    for i in 0..n {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn sfx_content_type(name: str) -> Option<(str, bool)> {
+    if name == "credits.json" {
+        return .Some(("application/json; charset=utf-8", false))
+    }
+    if name.ends_with(".ogg") {
+        return .Some(("audio/ogg", true))
+    }
+    if name.ends_with(".mp3") {
+        return .Some(("audio/mpeg", true))
+    }
+    if name.ends_with(".wav") {
+        return .Some(("audio/wav", true))
+    }
+    .None
+}
+
+priv fn serve_sfx(file: str) -> http.Response needs { std.sys.Fs } {
+    if !is_safe_sfx_name(file) {
+        return json_error(400, "invalid sfx filename")
+    }
+    let .Some(ct_info) = sfx_content_type(file) else {
+        return json_error(404, "sfx asset not found")
+    }
+    let path = "web/dist/sfx/${file}"
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return json_error(404, "sfx asset not found")
+    }
+    let resp = http.Response.bytes(200, move data).with_content_type(ct_info.0)
+    if ct_info.1 {
+        return resp.with_header("Cache-Control", "public, max-age=86400")
+    }
+    resp
+}
+
+priv fn serve_static(path: str, content_type: str) -> http.Response needs { std.sys.Fs } {
+    let content = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return json_error(404, "static asset not found")
+        std.Malformed { .. } => return json_error(500, "static asset is not valid UTF-8")
+    }
+    http.Response.text(200, move content)
+        .with_content_type(content_type)
+        .with_header("Cache-Control", "no-cache, must-revalidate")
+}
+
+priv fn query_param_str(req: http.Request, key: str) -> Option<str> {
+    let qbytes = req.query()
+    if qbytes.len() == 0 {
+        return .None
+    }
+    let qstr = try {
+        std.text.from_utf8_slice(qbytes)?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    let pairs = http.Form.parse(qstr)
+    http.Form.get_cloned(pairs, key)
+}
+
+priv fn parse_u64_safe(s: str) -> Option<u64> {
+    let v = try {
+        std.num.parse_u64(s.trim())?
+    } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(v)
+}
+
+priv fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/", ROUTE_STATIC_INDEX)?
+    b.add(.Get, "/join", ROUTE_STATIC_JOIN)?
+    b.add(.Get, "/stream", ROUTE_STATIC_STREAM)?
+    b.add(.Get, "/start", ROUTE_STATIC_START)?
+    b.add(.Get, "/app.js", ROUTE_STATIC_JS)?
+    b.add(.Get, "/styles.css", ROUTE_STATIC_CSS)?
+    b.add(.Get, "/favicon.svg", ROUTE_STATIC_FAVICON)?
+    b.add(.Get, "/sfx/{file}", ROUTE_STATIC_SFX)?
+    b.add(.Get, "/THIRD_PARTY_LICENSES.md", ROUTE_STATIC_LICENSES)?
+    b.add(.Get, "/api/health", ROUTE_API_HEALTH)?
+    b.add(.Get, "/api/boards", ROUTE_API_BOARDS)?
+    b.add(.Post, "/api/games", ROUTE_API_CREATE)?
+    b.add(.Post, "/api/games/{code}/join", ROUTE_API_JOIN)?
+    b.add(.Get, "/api/games/{code}/state", ROUTE_API_STATE)?
+    b.add(.Get, "/api/games/{code}/spectate", ROUTE_API_SPECTATE)?
+    b.add(.Post, "/api/games/{code}/bots", ROUTE_API_BOTS)?
+    b.add(.Post, "/api/games/{code}/board", ROUTE_API_BOARD)?
+    b.add(.Post, "/api/games/{code}/start", ROUTE_API_START)?
+    b.add(.Post, "/api/games/{code}/program", ROUTE_API_PROGRAM)?
+    b.add(.Post, "/api/games/{code}/energy", ROUTE_API_ENERGY)?
+    b.add(.Post, "/api/games/{code}/rematch", ROUTE_API_REMATCH)?
+    b.add(.Post, "/api/games/{code}/options", ROUTE_API_OPTIONS)?
+}
+
+priv fn handle_request(store: view std.sync.Shared<std.sync.Mutex<RoomStore>>, mut req: http.Request) -> http.Response needs { std.sys.Fs } {
+    if http.unmatched_response(req) is .Some(ans) {
+        if ans.status == 405 {
+            return json_error(405, "method not allowed").with_header("Allow", req.allow)
+        }
+        return json_error(404, "not found")
+    }
+
+    match req.route_id {
+        ROUTE_STATIC_INDEX | ROUTE_STATIC_JOIN | ROUTE_STATIC_STREAM | ROUTE_STATIC_START => serve_static("web/dist/index.html", "text/html; charset=utf-8")
+        ROUTE_STATIC_JS => serve_static("web/dist/app.js", "application/javascript; charset=utf-8")
+        ROUTE_STATIC_CSS => serve_static("web/dist/styles.css", "text/css; charset=utf-8")
+        ROUTE_STATIC_FAVICON => serve_static("web/dist/favicon.svg", "image/svg+xml")
+        ROUTE_STATIC_LICENSES => serve_static("THIRD_PARTY_LICENSES.md", "text/plain; charset=utf-8")
+        ROUTE_STATIC_SFX => {
+            let .Some(file) = req.param(0) else {
+                return json_error(400, "missing sfx filename")
+            }
+            serve_sfx(file)
+        }
+
+        ROUTE_API_HEALTH => http.Response.json(200, HealthResponseView { ok: true })
+        ROUTE_API_BOARDS => http.Response.json(200, BoardsResponseView { boards: list_board_summaries() })
+
+        ROUTE_API_CREATE => {
+            match decode_req_json<CreateGameReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        let m = dto.mode.trim()
+                        if dto.stream_delay_sec > 0 {
+                            create_room_with_config(mut st, dto.host_name, dto.board_id, dto.mode, dto.sabotage_enabled, dto.stream_delay_sec)
+                        } else if dto.sabotage_enabled {
+                            create_room_with_options(mut st, dto.host_name, dto.board_id, dto.mode, true)
+                        } else if m.len() == 0 || m == "standard" {
+                            create_room(mut st, dto.host_name, dto.board_id)
+                        } else {
+                            create_room_with_mode(mut st, dto.host_name, dto.board_id, dto.mode)
+                        }
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(201, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_JOIN => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<JoinGameReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        join_room(mut st, code, dto.player_name)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_STATE => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            let pid: u64 = match query_param_str(req, "player_id") {
+                .None => 0
+                .Some(pid_str) => {
+                    let .Some(parsed) = parse_u64_safe(pid_str) else {
+                        return json_error(400, "invalid player_id query parameter")
+                    }
+                    parsed
+                }
+            }
+            let token_opt = req.header("x-player-token")
+            if token_opt is .None {
+                token_opt = query_param_str(req, "token")
+            }
+            let .Some(token) = token_opt else {
+                return json_error(403, "missing player token")
+            }
+            let res = std.sync.Shared.with_mutex(store, { st =>
+                get_client_view(st, code, pid, token)
+            })
+            match res {
+                .Ok(view) => http.Response.json(200, view)
+                .Err(err) => room_err_response(err)
+            }
+        }
+
+        ROUTE_API_SPECTATE => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            let token_opt = req.header("x-player-token")
+            if token_opt is .None {
+                token_opt = query_param_str(req, "token")
+            }
+            let token: str = match token_opt {
+                .Some(t) => t
+                .None => ""
+            }
+            let res = std.sync.Shared.with_mutex(store, { st =>
+                get_spectator_view(st, code, token)
+            })
+            match res {
+                .Ok(view) => http.Response.json(200, view)
+                .Err(err) => room_err_response(err)
+            }
+        }
+
+        ROUTE_API_BOTS => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<BotsReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        manage_bots(mut st, code, dto.token, dto.action)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_BOARD => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<BoardReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        set_board(mut st, code, dto.token, dto.board_id)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_START => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<StartReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        start_game(mut st, code, dto.token)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_PROGRAM => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<ProgramReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        submit_program(mut st, code, dto.token, dto.card_ids)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_ENERGY => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<EnergyReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        spend_energy(mut st, code, dto.token, dto.action, dto.card_id, dto.target_id)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_REMATCH => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<RematchReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        rematch(mut st, code, dto.token)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        ROUTE_API_OPTIONS => {
+            let .Some(code) = req.param(0) else {
+                return json_error(400, "missing game code")
+            }
+            match decode_req_json<OptionsReq>(req) {
+                .Err(resp) => resp
+                .Ok(dto) => {
+                    let res = std.sync.Shared.with_mutex(store, { mut st =>
+                        set_options_with_delay(mut st, code, dto.token, dto.sabotage_enabled, dto.stream_delay_sec)
+                    })
+                    match res {
+                        .Ok(view) => http.Response.json(200, view)
+                        .Err(err) => room_err_response(err)
+                    }
+                }
+            }
+        }
+
+        _ => json_error(404, "not found")
+    }
+}
+
+priv fn make_live_shared_store() -> std.sync.Shared<std.sync.Mutex<RoomStore>> needs { std.sys.Random } {
+    let initial: RoomStore = try {
+        RoomStore.new_live()?
+    } catch {
+        std.os.Errno { .. } => RoomStore.new(0x5eed_cafe_1234_5678, std.crypto.SipKey.from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]))
+    }
+    std.sync.Shared.new_mutex<RoomStore>(move initial)
+}
+
+priv fn make_test_shared_store(seed: u64) -> std.sync.Shared<std.sync.Mutex<RoomStore>> {
+    let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([11, 22, 33, 44, 55, 66, 77, 88, 99, 10, 20, 30, 40, 50, 60, 70])
+    std.sync.Shared.new_mutex<RoomStore>(RoomStore.new(seed, key))
+}
+
+priv fn release_shared_store(move s: std.sync.Shared<std.sync.Mutex<RoomStore>>) {
+    std.sync.Shared.release_mutex<RoomStore>(move s)
+}
+
+// Production HTTP application layer backed by OS randomness.
+pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Random } {
+    let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_live_shared_store()
+    defer release_shared_store(move store)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        handle_request(store, mut req)
+    }
+}
+
+// Deterministic HTTP application layer for unit and loopback tests.
+pub layer ArenaApp.Test(seed: u64): http.App needs { std.sys.Fs } {
+    let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_test_shared_store(seed)
+    defer release_shared_store(move store)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        handle_request(store, mut req)
+    }
+}
+
+priv fn parse_port() -> u16 needs { std.sys.Env } {
+    let raw_opt = std.sys.Env.var("PORT")
+    let .Some(raw) = raw_opt else {
+        return 8080
+    }
+    let parsed = try {
+        std.num.parse_u64(raw.trim())?
+    } catch {
+        std.Malformed { .. } => return 8080
+        std.Overflow { .. } => return 8080
+    }
+    if parsed == 0 || parsed > 65535 {
+        return 8080
+    }
+    parsed.to_u16()
+}
+
+priv fn bind_loopback() -> bool needs { std.sys.Env } {
+    let raw_opt = std.sys.Env.var("HOST")
+    let .Some(raw) = raw_opt else {
+        return false
+    }
+    let host = raw.trim()
+    host == "127.0.0.1" || host == "localhost"
+}
+
+pub fn main() -> u8 {
+    let status: u8 = 0
+    provide { std.sys.Host } {
+        let port = parse_port()
+        let loopback = bind_loopback()
+        let result = try {
+            provide { ArenaApp.Live } {
+                let signals = std.sys.Signals.open([.Int, .Term])?
+                defer { signals.close() ?? () }
+                if loopback {
+                    let listener = http.listen(port)?
+                    defer { std.sys.Net.close(move listener) ?? () }
+                    std.sys.Stdio.write_out("GOAT (Gears, Oil And Tears) listening on http://127.0.0.1:${port}\n")?
+                    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+                } else {
+                    let listener = http.listen_on(http.ANY_ADDR, port)?
+                    defer { std.sys.Net.close(move listener) ?? () }
+                    std.sys.Stdio.write_out("GOAT (Gears, Oil And Tears) listening on http://localhost:${port}\n")?
+                    http.serve_on_signals(listener, signals, http.ServeOptions { addr: http.ANY_ADDR }, { _ => .Continue })?
+                }
+            }
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("GOAT server I/O error")
+                1u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("GOAT route conflict error")
+                1u8
+            }
+        }
+        status = result
+    }
+    status
+}

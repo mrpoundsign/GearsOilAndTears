@@ -1,0 +1,16 @@
+{
+  "name": "codecardarena-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "mkdir -p dist/sfx && esbuild src/main.ts --bundle --format=esm --target=es2022 --minify --outfile=dist/app.js && cp public/index.html public/styles.css public/favicon.svg dist/ && cp -r public/sfx/. dist/sfx/ && node -e 'const fs=require(\"fs\");const v=Date.now();let h=fs.readFileSync(\"dist/index.html\",\"utf8\");h=h.replace(/\"\\/styles\\.css\"/g,\"\\\"/styles.css?v=\"+v+\"\\\"\").replace(/\"\\/app\\.js\"/g,\"\\\"/app.js?v=\"+v+\"\\\"\");fs.writeFileSync(\"dist/index.html\",h);console.log(\"Stamped dist/index.html with ?v=\"+v);'"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.0.0"
+  }
+}

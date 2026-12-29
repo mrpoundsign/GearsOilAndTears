@@ -1,0 +1,1839 @@
+namespace goat
+
+// ============================================================
+// Direction, Geometry & Grid Helpers
+// ============================================================
+
+priv fn dir_cw(d: Dir) -> Dir {
+    match d {
+        .N => .E
+        .E => .S
+        .S => .W
+        .W => .N
+    }
+}
+
+priv fn dir_ccw(d: Dir) -> Dir {
+    match d {
+        .N => .W
+        .W => .S
+        .S => .E
+        .E => .N
+    }
+}
+
+priv fn dir_dx(d: Dir) -> i64 {
+    match d {
+        .N => 0
+        .E => 1
+        .S => 0
+        .W => -1
+    }
+}
+
+priv fn dir_dy(d: Dir) -> i64 {
+    match d {
+        .N => -1
+        .E => 0
+        .S => 1
+        .W => 0
+    }
+}
+
+priv fn abs_i64(x: i64) -> u64 {
+    if x < 0 { (-x).to_u64() } else { x.to_u64() }
+}
+
+priv fn manhattan(x1: u64, y1: u64, x2: u64, y2: u64) -> u64 {
+    abs_i64(x1.to_i64() - x2.to_i64()) + abs_i64(y1.to_i64() - y2.to_i64())
+}
+
+priv fn tile_idx(b: Board, x: u64, y: u64) -> u64 {
+    y * b.width + x
+}
+
+priv fn in_bounds(b: Board, x: i64, y: i64) -> bool {
+    x >= 0 && y >= 0 && x < b.width.to_i64() && y < b.height.to_i64()
+}
+
+priv fn has_wall(t: Tile, d: Dir) -> bool {
+    (t.walls & dir_wall_bit(d)) != 0
+}
+
+priv fn can_step_between(b: Board, x: u64, y: u64, d: Dir) -> bool {
+    let src = b.tiles.get_view(tile_idx(b, x, y))
+    if src is .Some(st) {
+        if has_wall(st, d) {
+            return false
+        }
+    } else {
+        return false
+    }
+    let nx = x.to_i64() + dir_dx(d)
+    let ny = y.to_i64() + dir_dy(d)
+    if !in_bounds(b, nx, ny) {
+        // Leaving the board is allowed unless blocked by an exit wall (checked above).
+        return true
+    }
+    let dst = b.tiles.get_view(tile_idx(b, nx.to_u64(), ny.to_u64()))
+    if dst is .Some(dt) {
+        if has_wall(dt, dir_opposite(d)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_antenna(b: Board) -> (u64, u64, Dir) {
+    for i in 0..b.tiles.len() {
+        let tv = b.tiles.get_view(i)
+        if tv is .Some(t) {
+            if t.kind is .Antenna {
+                return (t.x, t.y, t.dir)
+            }
+        }
+    }
+    (0, 0, .N)
+}
+
+priv fn find_reboot_pad(b: Board) -> (u64, u64, Dir) {
+    for i in 0..b.tiles.len() {
+        let tv = b.tiles.get_view(i)
+        if tv is .Some(t) {
+            if t.kind is .Reboot {
+                return (t.x, t.y, t.dir)
+            }
+        }
+    }
+    (0, 0, .N)
+}
+
+priv fn find_checkpoint(b: Board, num: u64) -> Option<(u64, u64)> {
+    for i in 0..b.tiles.len() {
+        let tv = b.tiles.get_view(i)
+        if tv is .Some(t) {
+            if t.kind is .Checkpoint && t.param == num {
+                return .Some((t.x, t.y))
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_robot_at(room: GameRoom, x: u64, y: u64) -> Option<u64> {
+    for i in 0..room.players.len() {
+        let p = room.players.get_view(i)
+        if p is .Some(pv) {
+            if pv.robot.x == x && pv.robot.y == y {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_player_idx(room: GameRoom, player_id: u64) -> Option<u64> {
+    for i in 0..room.players.len() {
+        let p = room.players.get_view(i)
+        if p is .Some(pv) {
+            if pv.id == player_id {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn vec_contains_u64(xs: Vec<u64>, target: u64) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+// ============================================================
+// Deck, Fault Count & Snapshot Helpers
+// ============================================================
+
+priv fn count_faults_in(cards: Vec<Card>) -> u64 {
+    let n: u64 = 0
+    for i in 0..cards.len() {
+        if card_is_fault(cards[i].kind) {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn sync_fault_counts(mut room: GameRoom) {
+    for i in 0..room.players.len() {
+        let total = count_faults_in(room.players[i].deck)
+            + count_faults_in(room.players[i].hand)
+            + count_faults_in(room.players[i].discard)
+            + count_faults_in(room.players[i].locked_program)
+            + room.players[i].jammed_registers.len()
+        room.players[i].faults_count = total
+    }
+}
+
+priv fn is_register_jammed(p: Player, reg: u64) -> bool {
+    for i in 0..p.jammed_registers.len() {
+        if p.jammed_registers[i].register == reg {
+            return true
+        }
+    }
+    false
+}
+
+pub fn jam_short_circuit(mut room: GameRoom, pidx: u64, card: Card, register: u64) -> u64 {
+    let target_reg: u64 = 0
+    if register >= 1 && register <= 5 && !is_register_jammed(room.players[pidx], register) {
+        target_reg = register
+    } else {
+        for r in 1..=5 {
+            if !is_register_jammed(room.players[pidx], r) {
+                target_reg = r
+                break
+            }
+        }
+    }
+    if target_reg >= 1 {
+        room.players[pidx].jammed_registers.push(JammedRegister {
+            register: target_reg
+            card: card
+        })
+        return target_reg
+    }
+    room.players[pidx].discard.push(card)
+    0
+}
+
+priv fn add_glitch_to_discard(mut room: GameRoom, pidx: u64, count: u64) {
+    for _ in 0..count {
+        let cid = room.next_card_id
+        room.next_card_id += 1
+        room.players[pidx].discard.push(Card {
+            id: cid
+            kind: .Glitch
+            priority: 0
+        })
+    }
+    room.players[pidx].faults_count += count
+}
+
+priv fn draw_fault_to_discard(mut room: GameRoom, pidx: u64, count: u64, register: u64) -> Vec<str> {
+    let notes: Vec<str> = Vec.with_capacity(count)
+    for _ in 0..count {
+        if !room.fault_deck.is_empty() {
+            let popped = (try room.fault_deck.pop()).ok()
+            if popped is .Some(c) {
+                if c.kind is .ShortCircuit {
+                    let jammed_reg = jam_short_circuit(mut room, pidx, c, register)
+                    let det = short_circuit_detail(c.variant)
+                    if jammed_reg > 0 {
+                        notes.push("Short Circuit (jammed R$jammed_reg: $det)")
+                    } else {
+                        notes.push("Short Circuit ($det)")
+                    }
+                } else {
+                    notes.push(card_name(c.kind))
+                    room.players[pidx].discard.push(c)
+                }
+                continue
+            }
+        }
+        let cid = room.next_card_id
+        room.next_card_id += 1
+        notes.push("Glitch")
+        room.players[pidx].discard.push(Card {
+            id: cid
+            kind: .Glitch
+            priority: 0
+        })
+    }
+    room.players[pidx].faults_count += count
+    notes
+}
+
+priv fn format_fault_notes(notes: Vec<str>) -> str {
+    if notes.is_empty() {
+        return ""
+    }
+    let all_glitch = for i in 0..notes.len() {
+        if notes[i] != "Glitch" {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_glitch {
+        return "+${notes.len()} Glitch"
+    }
+    let parts: Vec<str> = Vec.with_capacity(notes.len())
+    for i in 0..notes.len() {
+        parts.push("+${notes[i]}")
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn return_fault_to_supply(mut room: GameRoom, card: Card, mut rng: Rng) {
+    room.fault_deck.push(card)
+    let flen = room.fault_deck.len()
+    if flen > 1 {
+        let last = flen - 1
+        let j = rng.next_range(flen)
+        if j != last {
+            let tmp = room.fault_deck[last]
+            room.fault_deck[last] = room.fault_deck[j]
+            room.fault_deck[j] = tmp
+        }
+    }
+}
+
+priv fn draw_one_card(mut p: Player, mut rng: Rng) -> Option<Card> {
+    if p.deck.is_empty() && !p.discard.is_empty() {
+        for i in 0..p.discard.len() {
+            p.deck.push(p.discard[i])
+        }
+        p.discard.clear()
+        shuffle_cards(mut p.deck, mut rng)
+    }
+    if p.deck.is_empty() {
+        return .None
+    }
+    (try p.deck.pop()).ok()
+}
+
+pub fn compute_turn_order_ranks(room: GameRoom) -> Vec<u64> {
+    let n = room.players.len()
+    let ranks: Vec<u64> = Vec.filled(n, 0)
+    if room.phase == "lobby" {
+        return ranks
+    }
+    let board_opt = get_board(room.board_id)
+    let .Some(b) = board_opt else {
+        return ranks
+    }
+    let order = compute_priority_order(room, b)
+    for k in 0..order.len() {
+        ranks[order[k]] = k + 1
+    }
+    ranks
+}
+
+priv fn snapshot_robots(room: GameRoom) -> Vec<RobotSnap> {
+    let ranks = compute_turn_order_ranks(room)
+    let out: Vec<RobotSnap> = Vec.with_capacity(room.players.len())
+    for i in 0..room.players.len() {
+        let pv = room.players.get_view(i)
+        if pv is .Some(p) {
+            out.push(RobotSnap {
+                id: p.id
+                x: p.robot.x.to_i64()
+                y: p.robot.y.to_i64()
+                dir: p.robot.dir
+                energy: p.robot.energy
+                next_checkpoint: p.robot.next_checkpoint
+                rebooting: p.robot.rebooting
+                faults_count: p.faults_count
+                turn_order: ranks[i]
+            })
+        }
+    }
+    out
+}
+
+priv fn emit_card_event(
+    mut room: GameRoom,
+    register: u64,
+    sub_step: str,
+    actor_id: i64,
+    card_kind: str,
+    source_card_kind: str,
+    message: str,
+) {
+    sync_fault_counts(mut room)
+    let snaps = snapshot_robots(room)
+    room.last_round_events.push(StepEvent {
+        register: register
+        sub_step: sub_step.clone()
+        actor_id: actor_id
+        card_kind: card_kind.clone()
+        source_card_kind: source_card_kind.clone()
+        message: message.clone()
+        robots: snaps
+        beams: []
+    })
+}
+
+priv fn emit_event(
+    mut room: GameRoom,
+    register: u64,
+    sub_step: str,
+    actor_id: i64,
+    card_kind: str,
+    message: str,
+    move beams: Vec<LaserBeam>,
+) {
+    sync_fault_counts(mut room)
+    let snaps = snapshot_robots(room)
+    room.last_round_events.push(StepEvent {
+        register: register
+        sub_step: sub_step.clone()
+        actor_id: actor_id
+        card_kind: card_kind.clone()
+        source_card_kind: ""
+        message: message.clone()
+        robots: snaps
+        beams: beams
+    })
+}
+
+priv fn emit_event_with_override(
+    mut room: GameRoom,
+    register: u64,
+    sub_step: str,
+    actor_id: i64,
+    card_kind: str,
+    message: str,
+    override_idx: u64,
+    ox: i64,
+    oy: i64,
+) {
+    sync_fault_counts(mut room)
+    let snaps = snapshot_robots(room)
+    if override_idx < snaps.len() {
+        snaps[override_idx].x = ox
+        snaps[override_idx].y = oy
+    }
+    room.last_round_events.push(StepEvent {
+        register: register
+        sub_step: sub_step.clone()
+        actor_id: actor_id
+        card_kind: card_kind.clone()
+        message: message.clone()
+        robots: snaps
+        beams: []
+    })
+}
+
+// ============================================================
+// Public API: Dealing Hands & Energy Actions
+// ============================================================
+
+pub fn deal_hands(mut room: GameRoom) {
+    let rng = Rng.new(room.rng_state)
+    for i in 0..room.players.len() {
+        loop {
+            if room.players[i].hand.len() >= 9 {
+                break
+            }
+            let drawn = draw_one_card(mut room.players[i], mut rng)
+            if drawn is .Some(c) {
+                room.players[i].hand.push(c)
+            } else {
+                break
+            }
+        }
+    }
+    room.rng_state = rng.state
+    sync_fault_counts(mut room)
+}
+
+pub fn spend_energy_action(
+    mut room: GameRoom,
+    player_id: u64,
+    action: str,
+    card_id: u64,
+    target_id: u64,
+) -> Result<(), str> {
+    if room.phase != "programming" {
+        return .Err("energy actions are only allowed during programming")
+    }
+    let idx_opt = find_player_idx(room, player_id)
+    let .Some(pidx) = idx_opt else {
+        return .Err("player not found")
+    }
+    if room.players[pidx].locked {
+        return .Err("program already locked")
+    }
+
+    if action == "purge_glitch" || action == "purge_fault" {
+        if room.players[pidx].robot.energy < 1 {
+            return .Err("not enough energy (need 1)")
+        }
+        let found: Option<u64> = .None
+        for i in 0..room.players[pidx].hand.len() {
+            if room.players[pidx].hand[i].id == card_id {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(hidx) {
+            let removed = room.players[pidx].hand[hidx]
+            if !card_is_fault(removed.kind) {
+                return .Err("selected card is not a Fault card")
+            }
+            let new_hand: Vec<Card> = Vec.with_capacity(room.players[pidx].hand.len() - 1)
+            for i in 0..room.players[pidx].hand.len() {
+                if i != hidx {
+                    new_hand.push(room.players[pidx].hand[i])
+                }
+            }
+            room.players[pidx].hand = new_hand
+            room.players[pidx].robot.energy -= 1
+            let rng = Rng.new(room.rng_state)
+            return_fault_to_supply(mut room, removed, mut rng)
+            room.rng_state = rng.state
+            room.version += 1
+            sync_fault_counts(mut room)
+            return .Ok(())
+        }
+        let jfound: Option<u64> = .None
+        for i in 0..room.players[pidx].jammed_registers.len() {
+            if room.players[pidx].jammed_registers[i].card.id == card_id {
+                jfound = .Some(i)
+                break
+            }
+        }
+        if jfound is .Some(jidx) {
+            let removed = room.players[pidx].jammed_registers[jidx].card
+            let new_jammed: Vec<JammedRegister> = Vec.with_capacity(room.players[pidx].jammed_registers.len() - 1)
+            for i in 0..room.players[pidx].jammed_registers.len() {
+                if i != jidx {
+                    new_jammed.push(room.players[pidx].jammed_registers[i])
+                }
+            }
+            room.players[pidx].jammed_registers = new_jammed
+            room.players[pidx].robot.energy -= 1
+            let rng = Rng.new(room.rng_state)
+            return_fault_to_supply(mut room, removed, mut rng)
+            room.rng_state = rng.state
+            room.version += 1
+            sync_fault_counts(mut room)
+            return .Ok(())
+        }
+        return .Err("card not found in hand or jammed registers")
+    }
+
+    if action == "overclock_draw" {
+        if room.players[pidx].robot.energy < 2 {
+            return .Err("not enough energy (need 2)")
+        }
+        let rng = Rng.new(room.rng_state)
+        let drawn = draw_one_card(mut room.players[pidx], mut rng)
+        room.rng_state = rng.state
+        let .Some(c) = drawn else {
+            return .Err("no cards left to draw")
+        }
+        room.players[pidx].hand.push(c)
+        room.players[pidx].robot.energy -= 2
+        room.version += 1
+        sync_fault_counts(mut room)
+        return .Ok(())
+    }
+
+    if action == "sabotage_short_circuit"
+        || action == "sabotage_feedback_loop"
+        || action == "sabotage_reboot_fault" {
+        if !room.sabotage_enabled {
+            return .Err("Sabotage Mode is not enabled in this room")
+        }
+        let cost: u64 = 2
+        let kind: CardKind = .ShortCircuit
+        if action == "sabotage_feedback_loop" {
+            cost = 2
+            kind = .FeedbackLoop
+        } else if action == "sabotage_reboot_fault" {
+            cost = 3
+            kind = .RebootFault
+        }
+        if room.players[pidx].robot.energy < cost {
+            return .Err("not enough energy (need $cost)")
+        }
+        if target_id == player_id {
+            return .Err("choose an opponent robot to sabotage")
+        }
+        let tidx_opt = find_player_idx(room, target_id)
+        let .Some(tidx) = tidx_opt else {
+            return .Err("target player not found")
+        }
+        let attacker_name = room.players[pidx].name.clone()
+        let target_name = room.players[tidx].name.clone()
+        if kind is .ShortCircuit {
+            let sc_idx: Option<u64> = .None
+            for i in 0..room.fault_deck.len() {
+                if room.fault_deck[i].kind is .ShortCircuit {
+                    sc_idx = .Some(i)
+                    break
+                }
+            }
+            let sc_card = if sc_idx is .Some(fi) {
+                let picked = room.fault_deck[fi]
+                let new_supply: Vec<Card> = Vec.with_capacity(room.fault_deck.len() - 1)
+                for i in 0..room.fault_deck.len() {
+                    if i != fi {
+                        new_supply.push(room.fault_deck[i])
+                    }
+                }
+                room.fault_deck = new_supply
+                picked
+            } else {
+                let rng = Rng.new(room.rng_state)
+                let v = rng.next_range(5) + 1
+                room.rng_state = rng.state
+                let cid = room.next_card_id
+                room.next_card_id += 1
+                Card {
+                    id: cid
+                    kind: .ShortCircuit
+                    priority: 0
+                    variant: v
+                }
+            }
+            let det = short_circuit_detail(sc_card.variant)
+            let jammed_reg = jam_short_circuit(mut room, tidx, sc_card, 0)
+            if jammed_reg > 0 {
+                room.last_notice = "$attacker_name sabotaged $target_name with Short Circuit (jammed R$jammed_reg: $det)!"
+            } else {
+                room.last_notice = "$attacker_name sabotaged $target_name with Short Circuit ($det)!"
+            }
+        } else {
+            let cid = room.next_card_id
+            room.next_card_id += 1
+            room.players[tidx].discard.push(Card {
+                id: cid
+                kind: kind
+                priority: 0
+            })
+            room.last_notice = "$attacker_name sabotaged $target_name with ${card_name(kind)}!"
+        }
+        room.players[pidx].robot.energy -= cost
+        room.version += 1
+        sync_fault_counts(mut room)
+        return .Ok(())
+    }
+
+    .Err("unknown energy action")
+}
+
+// ============================================================
+// Public API: Bot Greedy AI
+// ============================================================
+
+priv fn sim_step_once(b: Board, x: u64, y: u64, d: Dir) -> (u64, u64, bool) {
+    // Returns (new_x, new_y, fell_or_pit).
+    if !can_step_between(b, x, y, d) {
+        return (x, y, false)
+    }
+    let nx = x.to_i64() + dir_dx(d)
+    let ny = y.to_i64() + dir_dy(d)
+    if !in_bounds(b, nx, ny) {
+        return (x, y, true)
+    }
+    let ux = nx.to_u64()
+    let uy = ny.to_u64()
+    let tv = b.tiles.get_view(tile_idx(b, ux, uy))
+    if tv is .Some(t) {
+        if t.kind is .Pit {
+            return (ux, uy, true)
+        }
+    }
+    (ux, uy, false)
+}
+
+priv fn sim_card_score(
+    b: Board,
+    x: u64,
+    y: u64,
+    d: Dir,
+    tx: u64,
+    ty: u64,
+    target_cp: u64,
+    kind: CardKind,
+    prev_kind: Option<CardKind>,
+) -> (i64, u64, u64, Dir, bool) {
+    let eff: Option<CardKind> = match kind {
+        .Again => prev_kind
+        _ => .Some(kind)
+    }
+    let old_dist = manhattan(x, y, tx, ty).to_i64()
+    let .Some(k) = eff else {
+        return (-2, x, y, d, false)
+    }
+
+    let nx = x
+    let ny = y
+    let nd = d
+    let hazard = false
+    let extra: i64 = 0
+
+    match k {
+        .Move1 => {
+            let res = sim_step_once(b, nx, ny, nd)
+            nx = res.0
+            ny = res.1
+            hazard = res.2
+        }
+        .Move2 => {
+            for _ in 0..2 {
+                if hazard {
+                    break
+                }
+                let res = sim_step_once(b, nx, ny, nd)
+                nx = res.0
+                ny = res.1
+                hazard = res.2
+            }
+        }
+        .Move3 => {
+            for _ in 0..3 {
+                if hazard {
+                    break
+                }
+                let res = sim_step_once(b, nx, ny, nd)
+                nx = res.0
+                ny = res.1
+                hazard = res.2
+            }
+        }
+        .BackUp => {
+            let res = sim_step_once(b, nx, ny, dir_opposite(nd))
+            nx = res.0
+            ny = res.1
+            hazard = res.2
+        }
+        .TurnLeft => { nd = dir_ccw(nd) }
+        .TurnRight => { nd = dir_cw(nd) }
+        .UTurn => { nd = dir_opposite(nd) }
+        .PowerUp => { extra = 6 }
+        .Again => { extra = -2 }
+        .Glitch => { return (-120, x, y, d, false) }
+        .ShortCircuit => { return (-220, x, y, d, false) }
+        .RebootFault => { return (-900, x, y, d, true) }
+        .FeedbackLoop => { return (-160, x, y, d, false) }
+    }
+
+    if hazard {
+        return (-1000, nx, ny, nd, true)
+    }
+
+    let new_dist = manhattan(nx, ny, tx, ty).to_i64()
+    let score = (old_dist - new_dist) * 20 + extra
+
+    // Prefer facing toward the checkpoint if distance is tied.
+    let probe = sim_step_once(b, nx, ny, nd)
+    if !probe.2 {
+        let probe_dist = manhattan(probe.0, probe.1, tx, ty).to_i64()
+        if probe_dist < new_dist {
+            score += 5
+        }
+    }
+
+    // Penalize stalling against a wall on move cards.
+    let is_move = k is .Move1 | .Move2 | .Move3 | .BackUp
+    if is_move && nx == x && ny == y {
+        score -= 10
+    }
+
+    // Reward landing on target checkpoint or energy pad.
+    let tv = b.tiles.get_view(tile_idx(b, nx, ny))
+    if tv is .Some(t) {
+        if t.kind is .Checkpoint && t.param == target_cp {
+            score += 500
+        }
+        if t.kind is .Energy {
+            score += 8
+        }
+    }
+
+    (score, nx, ny, nd, false)
+}
+
+pub fn choose_bot_program(room: GameRoom, player_id: u64) -> Vec<u64> {
+    let idx_opt = find_player_idx(room, player_id)
+    let .Some(pidx) = idx_opt else {
+        return []
+    }
+    let pv = room.players.get_view(pidx)
+    let .Some(p) = pv else {
+        return []
+    }
+    let hlen = p.hand.len()
+    if hlen <= 5 {
+        let ids: Vec<u64> = Vec.with_capacity(hlen)
+        for i in 0..hlen {
+            ids.push(p.hand[i].id)
+        }
+        return ids
+    }
+
+    let board_opt = get_board(room.board_id)
+    let .Some(b) = board_opt else {
+        let ids: Vec<u64> = Vec.with_capacity(5)
+        for i in 0..5 {
+            ids.push(p.hand[i].id)
+        }
+        return ids
+    }
+
+    let target_cp = p.robot.next_checkpoint
+    let cp_opt = find_checkpoint(b, target_cp)
+    let tx = b.width / 2
+    let ty = b.height / 2
+    if cp_opt is .Some(cp) {
+        tx = cp.0
+        ty = cp.1
+    }
+
+    let used: Vec<bool> = Vec.filled(hlen, false)
+    let chosen: Vec<u64> = Vec.with_capacity(5)
+    let sx = p.robot.x
+    let sy = p.robot.y
+    let sd = p.robot.dir
+    let prev_kind: Option<CardKind> = .None
+
+    // Mandatory Fault cards: always include all Fault cards in hand (up to 5).
+    let fault_indices: Vec<u64> = []
+    for i in 0..hlen {
+        if card_is_fault(p.hand[i].kind) {
+            fault_indices.push(i)
+        }
+    }
+    let required: u64 = if fault_indices.len() > 5 { 5 } else { fault_indices.len() }
+    for fi in 0..required {
+        let idx = fault_indices[fi]
+        used[idx] = true
+        chosen.push(p.hand[idx].id)
+    }
+
+    let remaining: u64 = 5 - required
+    for _ in 0..remaining {
+        let best_i: u64 = 0
+        let best_score: i64 = -1000000
+        let best_x = sx
+        let best_y = sy
+        let best_d = sd
+        let best_haz = false
+        let found = false
+
+        for i in 0..hlen {
+            if used[i] {
+                continue
+            }
+            let c = p.hand[i]
+            let res = sim_card_score(b, sx, sy, sd, tx, ty, target_cp, c.kind, prev_kind)
+            if !found || res.0 > best_score {
+                found = true
+                best_i = i
+                best_score = res.0
+                best_x = res.1
+                best_y = res.2
+                best_d = res.3
+                best_haz = res.4
+            }
+        }
+
+        if !found {
+            break
+        }
+        used[best_i] = true
+        chosen.push(p.hand[best_i].id)
+        if !best_haz {
+            sx = best_x
+            sy = best_y
+            sd = best_d
+            let picked = p.hand[best_i].kind
+            if !(picked is .Again) && !card_is_fault(picked) {
+                prev_kind = .Some(picked)
+            }
+        }
+    }
+
+    chosen
+}
+
+// ============================================================
+// Priority Ordering (Exact Integer Clockwise Sweep)
+// ============================================================
+
+priv fn antenna_frame(ax: u64, ay: u64, adir: Dir, rx: u64, ry: u64) -> (i64, i64) {
+    let dx = rx.to_i64() - ax.to_i64()
+    let dy = ry.to_i64() - ay.to_i64()
+    match adir {
+        .N => (-dy, dx)
+        .E => (dx, dy)
+        .S => (dy, -dx)
+        .W => (-dx, -dy)
+    }
+}
+
+priv fn clockwise_quadrant(fwd: i64, right: i64) -> i64 {
+    if fwd == 0 && right == 0 {
+        return 0
+    }
+    if fwd > 0 && right >= 0 {
+        return 0
+    }
+    if fwd <= 0 && right > 0 {
+        return 1
+    }
+    if fwd < 0 && right <= 0 {
+        return 2
+    }
+    3
+}
+
+priv fn priority_less(room: GameRoom, b: Board, ia: u64, ib: u64) -> bool {
+    let ant = find_antenna(b)
+    let ax = ant.0
+    let ay = ant.1
+    let adir = ant.2
+    let pa = room.players[ia]
+    let pb = room.players[ib]
+    let da = manhattan(pa.robot.x, pa.robot.y, ax, ay)
+    let db = manhattan(pb.robot.x, pb.robot.y, ax, ay)
+    if da != db {
+        return da < db
+    }
+    let fa = antenna_frame(ax, ay, adir, pa.robot.x, pa.robot.y)
+    let fb = antenna_frame(ax, ay, adir, pb.robot.x, pb.robot.y)
+    let qa = clockwise_quadrant(fa.0, fa.1)
+    let qb = clockwise_quadrant(fb.0, fb.1)
+    if qa != qb {
+        return qa < qb
+    }
+    let cross_a = fa.1 * fb.0
+    let cross_b = fb.1 * fa.0
+    if cross_a != cross_b {
+        return cross_a < cross_b
+    }
+    pa.id < pb.id
+}
+
+priv fn compute_priority_order(room: GameRoom, b: Board) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..room.players.len() {
+        if !room.players[i].robot.rebooting {
+            order.push(i)
+        }
+    }
+    // Insertion sort (at most 6 players).
+    let n = order.len()
+    for i in 1..n {
+        let key = order[i]
+        let j = i
+        loop {
+            if j == 0 {
+                break
+            }
+            if priority_less(room, b, key, order[j - 1]) {
+                order[j] = order[j - 1]
+                j -= 1
+            } else {
+                break
+            }
+        }
+        order[j] = key
+    }
+    order
+}
+
+// ============================================================
+// Movement, Chain Pushing & Reboot Mechanics
+// ============================================================
+
+priv fn try_step_robot(
+    mut room: GameRoom,
+    b: Board,
+    pidx: u64,
+    d: Dir,
+    depth: u64,
+    register: u64,
+    sub_step: str,
+) -> bool {
+    if depth > room.players.len() + 4 {
+        return false
+    }
+    let rx = room.players[pidx].robot.x
+    let ry = room.players[pidx].robot.y
+    if !can_step_between(b, rx, ry, d) {
+        return false
+    }
+    let nx = rx.to_i64() + dir_dx(d)
+    let ny = ry.to_i64() + dir_dy(d)
+    if !in_bounds(b, nx, ny) {
+        let pname = room.players[pidx].name.clone()
+        let pid = room.players[pidx].id.to_i64()
+        emit_event_with_override(
+            mut room,
+            register,
+            "fall_off",
+            pid,
+            "",
+            "$pname goes off the edge!",
+            pidx,
+            nx,
+            ny,
+        )
+        reboot_robot(mut room, b, pidx, register, sub_step, "fell off the board", depth + 1)
+        return true
+    }
+    let ux = nx.to_u64()
+    let uy = ny.to_u64()
+    let occ = find_robot_at(room, ux, uy)
+    if occ is .Some(oidx) {
+        if oidx != pidx {
+            let pushed = try_step_robot(mut room, b, oidx, d, depth + 1, register, sub_step)
+            if !pushed {
+                return false
+            }
+        }
+    }
+    room.players[pidx].robot.x = ux
+    room.players[pidx].robot.y = uy
+    let dst = b.tiles.get_view(tile_idx(b, ux, uy))
+    if dst is .Some(dt) {
+        if dt.kind is .Pit {
+            let pname = room.players[pidx].name.clone()
+            let pid = room.players[pidx].id.to_i64()
+            emit_event_with_override(
+                mut room,
+                register,
+                "fall_off",
+                pid,
+                "",
+                "$pname drops into a pit!",
+                pidx,
+                ux.to_i64(),
+                uy.to_i64(),
+            )
+            reboot_robot(mut room, b, pidx, register, sub_step, "fell into a pit", depth + 1)
+        }
+    }
+    true
+}
+
+priv fn reboot_robot(
+    mut room: GameRoom,
+    b: Board,
+    pidx: u64,
+    register: u64,
+    sub_step: str,
+    reason: str,
+    depth: u64,
+) {
+    let pad = find_reboot_pad(b)
+    let px = pad.0
+    let py = pad.1
+    let pdir = pad.2
+
+    // Push any existing occupant out of the Reboot Pad in the pad's direction.
+    if depth <= room.players.len() + 3 {
+        let occ = find_robot_at(room, px, py)
+        if occ is .Some(oidx) {
+            if oidx != pidx {
+                let _ = try_step_robot(mut room, b, oidx, pdir, depth + 1, register, sub_step)
+            }
+        }
+    }
+
+    room.players[pidx].robot.x = px
+    room.players[pidx].robot.y = py
+    room.players[pidx].robot.dir = pdir
+    room.players[pidx].robot.rebooting = true
+
+    // Draw 2 Fault cards from the mixed Fault supply.
+    let dealt = draw_fault_to_discard(mut room, pidx, 2, register)
+    let dealt_label = format_fault_notes(dealt)
+
+    let pname = room.players[pidx].name.clone()
+    let pid = room.players[pidx].id.to_i64()
+    emit_event(
+        mut room,
+        register,
+        sub_step,
+        pid,
+        "",
+        "$pname $reason and reboots at ($px, $py) facing ${dir_to_str(pdir)} ($dealt_label).",
+        [],
+    )
+}
+
+// ============================================================
+// Card Execution (including all 4 Renamed Fault Cards)
+// ============================================================
+
+priv fn exec_non_fault_kind(
+    mut room: GameRoom,
+    b: Board,
+    pidx: u64,
+    register: u64,
+    kind: CardKind,
+    label_prefix: str,
+    source_ck: str,
+) {
+    let pname = room.players[pidx].name.clone()
+    let pid = room.players[pidx].id.to_i64()
+    let ck = card_kind_to_str(kind)
+    let cname = card_name(kind)
+
+    match kind {
+        .Move1 => {
+            let moved = try_step_robot(mut room, b, pidx, room.players[pidx].robot.dir, 0, register, "card")
+            let msg = if moved { "$label_prefix$pname executes $cname." } else { "$label_prefix$pname tries $cname but is blocked." }
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, msg)
+        }
+        .Move2 => {
+            let steps: u64 = 0
+            for _ in 0..2 {
+                if room.players[pidx].robot.rebooting {
+                    break
+                }
+                if try_step_robot(mut room, b, pidx, room.players[pidx].robot.dir, 0, register, "card") {
+                    steps += 1
+                } else {
+                    break
+                }
+            }
+            let msg = "$label_prefix$pname executes $cname (moved $steps)."
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, msg)
+        }
+        .Move3 => {
+            let steps: u64 = 0
+            for _ in 0..3 {
+                if room.players[pidx].robot.rebooting {
+                    break
+                }
+                if try_step_robot(mut room, b, pidx, room.players[pidx].robot.dir, 0, register, "card") {
+                    steps += 1
+                } else {
+                    break
+                }
+            }
+            let msg = "$label_prefix$pname executes $cname (moved $steps)."
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, msg)
+        }
+        .BackUp => {
+            let bdir = dir_opposite(room.players[pidx].robot.dir)
+            let moved = try_step_robot(mut room, b, pidx, bdir, 0, register, "card")
+            let msg = if moved { "$label_prefix$pname executes $cname." } else { "$label_prefix$pname tries $cname but is blocked." }
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, msg)
+        }
+        .TurnLeft => {
+            room.players[pidx].robot.dir = dir_ccw(room.players[pidx].robot.dir)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$label_prefix$pname executes $cname (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        }
+        .TurnRight => {
+            room.players[pidx].robot.dir = dir_cw(room.players[pidx].robot.dir)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$label_prefix$pname executes $cname (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        }
+        .UTurn => {
+            room.players[pidx].robot.dir = dir_opposite(room.players[pidx].robot.dir)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$label_prefix$pname executes $cname (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        }
+        .PowerUp => {
+            room.players[pidx].robot.energy += 1
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$label_prefix$pname executes $cname (+1 energy).")
+        }
+        _ => {}
+    }
+}
+
+priv fn step_robot_multi(
+    mut room: GameRoom,
+    b: Board,
+    pidx: u64,
+    register: u64,
+    count: u64,
+    backward: bool,
+) -> u64 {
+    let steps: u64 = 0
+    for _ in 0..count {
+        if room.players[pidx].robot.rebooting {
+            break
+        }
+        let step_dir = if backward {
+            dir_opposite(room.players[pidx].robot.dir)
+        } else {
+            room.players[pidx].robot.dir
+        }
+        if try_step_robot(mut room, b, pidx, step_dir, 0, register, "card") {
+            steps += 1
+        } else {
+            break
+        }
+    }
+    steps
+}
+
+priv fn exec_short_circuit_compound(
+    mut room: GameRoom,
+    b: Board,
+    pidx: u64,
+    register: u64,
+    variant: u64,
+    source_ck: str,
+) {
+    let pname = room.players[pidx].name.clone()
+    let pid = room.players[pidx].id.to_i64()
+    let detail = short_circuit_detail(variant)
+    let sc_label = "Short Circuit ($detail)"
+    let ck = "short_circuit"
+
+    if variant == 2 {
+        // Back 3 -> Turn Right
+        let steps = step_robot_multi(mut room, b, pidx, register, 3, true)
+        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname backs up $steps.")
+        if !room.players[pidx].robot.rebooting {
+            room.players[pidx].robot.dir = dir_cw(room.players[pidx].robot.dir)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns right (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        }
+        return
+    }
+    if variant == 3 {
+        // Turn Left -> Move 2
+        room.players[pidx].robot.dir = dir_ccw(room.players[pidx].robot.dir)
+        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns left (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        if !room.players[pidx].robot.rebooting {
+            let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+        }
+        return
+    }
+    if variant == 4 {
+        // Turn Right -> Move 2
+        room.players[pidx].robot.dir = dir_cw(room.players[pidx].robot.dir)
+        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns right (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        if !room.players[pidx].robot.rebooting {
+            let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+        }
+        return
+    }
+    if variant == 5 {
+        // U-Turn -> Move 2
+        room.players[pidx].robot.dir = dir_opposite(room.players[pidx].robot.dir)
+        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname makes a U-Turn (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+        if !room.players[pidx].robot.rebooting {
+            let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+        }
+        return
+    }
+    // Variant 1 (and default fallback): Move 2 -> Turn Left
+    let steps = step_robot_multi(mut room, b, pidx, register, 2, false)
+    emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname moves forward $steps.")
+    if !room.players[pidx].robot.rebooting {
+        room.players[pidx].robot.dir = dir_ccw(room.players[pidx].robot.dir)
+        emit_card_event(mut room, register, "card", pid, ck, source_ck, "$sc_label: $pname turns left (now facing ${dir_to_str(room.players[pidx].robot.dir)}).")
+    }
+}
+
+priv fn execute_card_slot(
+    mut room: GameRoom,
+    b: Board,
+    pidx: u64,
+    register: u64,
+    card: Card,
+    mut last_resolved: Vec<Option<CardKind>>,
+    mut rng: Rng,
+) -> bool {
+    // Returns true if the slot card was a Fault card returned to the Fault supply
+    // (so Phase 3 cleanup must NOT discard it into the player's discard pile).
+    let cur = card
+    let returned_to_supply = false
+    let is_drawn = false
+    let prefix = ""
+    let source_ck = ""
+    let depth: u64 = 0
+
+    loop {
+        if depth >= 12 {
+            let pname = room.players[pidx].name.clone()
+            let pid = room.players[pidx].id.to_i64()
+            emit_event(mut room, register, "card", pid, "", "$pname's Fault chain maxed out and fizzles.", [])
+            break
+        }
+        let pname = room.players[pidx].name.clone()
+        let pid = room.players[pidx].id.to_i64()
+
+        // Collapse consecutive Glitch deck-draws into a single "Glitch - <Action>" reveal + execution.
+        if cur.kind is .Glitch {
+            let hit_limit = false
+            let empty_deck = false
+            loop {
+                if !(cur.kind is .Glitch) {
+                    break
+                }
+                if depth >= 12 {
+                    hit_limit = true
+                    break
+                }
+                if !is_drawn {
+                    returned_to_supply = true
+                }
+                return_fault_to_supply(mut room, cur, mut rng)
+                let next_opt = draw_one_card(mut room.players[pidx], mut rng)
+                if next_opt is .Some(nc) {
+                    cur = nc
+                    is_drawn = true
+                    prefix = "Glitch - "
+                    source_ck = "glitch"
+                    depth += 1
+                } else {
+                    empty_deck = true
+                    break
+                }
+            }
+            if hit_limit {
+                emit_event(mut room, register, "card", pid, "", "$pname's Fault chain maxed out and fizzles.", [])
+                break
+            }
+            if empty_deck {
+                emit_card_event(mut room, register, "card_reveal", pid, "glitch", "", "$pname: Glitch (deck empty)")
+                emit_card_event(mut room, register, "card", pid, "glitch", "", "$pname: Glitch (deck empty).")
+                break
+            }
+        }
+
+        let ck = card_kind_to_str(cur.kind)
+
+        let rev_msg = if source_ck != "" {
+            "$pname: $prefix${card_name(cur.kind)}"
+        } else if is_drawn {
+            "$pname draws & reveals ${card_name(cur.kind)}!"
+        } else {
+            "$pname plays ${card_name(cur.kind)}!"
+        }
+        emit_card_event(mut room, register, "card_reveal", pid, ck, source_ck, rev_msg)
+
+        if cur.kind is .ShortCircuit {
+            if !is_drawn {
+                returned_to_supply = true
+            }
+            return_fault_to_supply(mut room, cur, mut rng)
+            exec_short_circuit_compound(mut room, b, pidx, register, cur.variant, source_ck)
+            break
+        }
+
+        if cur.kind is .RebootFault {
+            if !is_drawn {
+                returned_to_supply = true
+            }
+            return_fault_to_supply(mut room, cur, mut rng)
+            emit_card_event(mut room, register, "card", pid, ck, source_ck, "$pname triggers Reboot Fault: returned to supply, initiating immediate Reboot.")
+            reboot_robot(mut room, b, pidx, register, "card", "suffers a Reboot Fault", 0)
+            break
+        }
+
+        if cur.kind is .FeedbackLoop {
+            if !is_drawn {
+                returned_to_supply = true
+            }
+            return_fault_to_supply(mut room, cur, mut rng)
+            let sx = room.players[pidx].robot.x
+            let sy = room.players[pidx].robot.y
+            let hits: u64 = 0
+            for oi in 0..room.players.len() {
+                if oi != pidx && !room.players[oi].robot.rebooting {
+                    let dist = manhattan(sx, sy, room.players[oi].robot.x, room.players[oi].robot.y)
+                    if dist <= 3 {
+                        add_glitch_to_discard(mut room, oi, 1)
+                        hits += 1
+                    }
+                }
+            }
+            let next_opt = draw_one_card(mut room.players[pidx], mut rng)
+            if next_opt is .Some(nc) {
+                emit_card_event(mut room, register, "card", pid, ck, source_ck, "$pname triggers Feedback Loop ($hits nearby robots take 1 Glitch), drawing ${card_name(nc.kind)}.")
+                cur = nc
+                is_drawn = true
+                prefix = "Feedback Loop → "
+                source_ck = ""
+                depth += 1
+                continue
+            } else {
+                emit_card_event(mut room, register, "card", pid, ck, source_ck, "$pname triggers Feedback Loop ($hits nearby robots take 1 Glitch, deck empty).")
+                break
+            }
+        }
+
+        if cur.kind is .Again {
+            let prev = last_resolved[pidx]
+            if prev is .Some(pk) {
+                exec_non_fault_kind(mut room, b, pidx, register, pk, "$prefix Again → ", source_ck)
+            } else {
+                emit_card_event(mut room, register, "card", pid, ck, source_ck, "$prefix$pname plays Again (no previous action to repeat).")
+            }
+            if is_drawn {
+                room.players[pidx].discard.push(cur)
+            }
+            break
+        }
+
+        // Standard non-Fault, non-Again card.
+        last_resolved[pidx] = .Some(cur.kind)
+        exec_non_fault_kind(mut room, b, pidx, register, cur.kind, prefix, source_ck)
+        if is_drawn {
+            room.players[pidx].discard.push(cur)
+        }
+        break
+    }
+
+    returned_to_supply
+}
+
+// ============================================================
+// Board Element Sub-Steps (2.3 - 2.7)
+// ============================================================
+
+priv fn run_conveyors(mut room: GameRoom, b: Board, register: u64, express_only: bool) {
+    let n = room.players.len()
+    let moving: Vec<bool> = Vec.filled(n, false)
+    let tx: Vec<i64> = Vec.filled(n, 0)
+    let ty: Vec<i64> = Vec.filled(n, 0)
+    let src_dir: Vec<Dir> = Vec.filled(n, .N)
+
+    for i in 0..n {
+        let rx = room.players[i].robot.x
+        let ry = room.players[i].robot.y
+        tx[i] = rx.to_i64()
+        ty[i] = ry.to_i64()
+        let tv = b.tiles.get_view(tile_idx(b, rx, ry))
+        if tv is .Some(t) {
+            let active = if express_only {
+                t.kind is .ExpressConveyor
+            } else {
+                t.kind is .ExpressConveyor | .Conveyor
+            }
+            if active && can_step_between(b, rx, ry, t.dir) {
+                moving[i] = true
+                tx[i] = rx.to_i64() + dir_dx(t.dir)
+                ty[i] = ry.to_i64() + dir_dy(t.dir)
+                src_dir[i] = t.dir
+            }
+        }
+    }
+
+    // Fixed-point collision cancellation:
+    // - Two moving robots targeting the same in-bounds tile cancel.
+    // - A moving robot entering a stationary robot's tile cancels.
+    // - Two moving robots swapping tiles head-on cancel.
+    loop {
+        let cancel: Vec<bool> = Vec.filled(n, false)
+        let changed = false
+        for i in 0..n {
+            if !moving[i] {
+                continue
+            }
+            if !in_bounds(b, tx[i], ty[i]) {
+                continue
+            }
+            let clash = false
+            for j in 0..n {
+                if i == j {
+                    continue
+                }
+                if moving[j] {
+                    if in_bounds(b, tx[j], ty[j]) && tx[i] == tx[j] && ty[i] == ty[j] {
+                        clash = true
+                    }
+                    let ix = room.players[i].robot.x.to_i64()
+                    let iy = room.players[i].robot.y.to_i64()
+                    let jx = room.players[j].robot.x.to_i64()
+                    let jy = room.players[j].robot.y.to_i64()
+                    if tx[i] == jx && ty[i] == jy && tx[j] == ix && ty[j] == iy {
+                        clash = true
+                    }
+                } else {
+                    let jx = room.players[j].robot.x.to_i64()
+                    let jy = room.players[j].robot.y.to_i64()
+                    if tx[i] == jx && ty[i] == jy {
+                        clash = true
+                    }
+                }
+            }
+            if clash {
+                cancel[i] = true
+                changed = true
+            }
+        }
+        if !changed {
+            break
+        }
+        for i in 0..n {
+            if cancel[i] {
+                moving[i] = false
+                tx[i] = room.players[i].robot.x.to_i64()
+                ty[i] = room.players[i].robot.y.to_i64()
+            }
+        }
+    }
+
+    let moved_names: Vec<str> = []
+    let reboot_list: Vec<(u64, str, i64, i64)> = []
+
+    for i in 0..n {
+        if !moving[i] {
+            continue
+        }
+        moved_names.push(room.players[i].name.clone())
+        if !in_bounds(b, tx[i], ty[i]) {
+            reboot_list.push((i, "was carried off the board by a conveyor", tx[i], ty[i]))
+            continue
+        }
+        let ux = tx[i].to_u64()
+        let uy = ty[i].to_u64()
+        room.players[i].robot.x = ux
+        room.players[i].robot.y = uy
+        let dst = b.tiles.get_view(tile_idx(b, ux, uy))
+        if dst is .Some(dt) {
+            if dt.kind is .ExpressConveyor | .Conveyor {
+                if src_dir[i] != dt.dir {
+                    if dt.turn == "cw" {
+                        room.players[i].robot.dir = dir_cw(room.players[i].robot.dir)
+                    } else if dt.turn == "ccw" {
+                        room.players[i].robot.dir = dir_ccw(room.players[i].robot.dir)
+                    }
+                }
+            } else if dt.kind is .Pit {
+                reboot_list.push((i, "was carried into a pit by a conveyor", tx[i], ty[i]))
+            }
+        }
+    }
+
+    let sub = if express_only { "express_conveyor" } else { "all_conveyor" }
+    let label = if express_only { "Express conveyors" } else { "Conveyors" }
+
+    if !moved_names.is_empty() {
+        let joined = std.text.join(moved_names, ", ")
+        emit_event(mut room, register, sub, -1, "", "$label move: $joined.", [])
+    }
+
+    for i in 0..reboot_list.len() {
+        let item = reboot_list[i]
+        let pname = room.players[item.0].name.clone()
+        let pid = room.players[item.0].id.to_i64()
+        let fmsg = if in_bounds(b, item.2, item.3) {
+            "$pname drops into a pit!"
+        } else {
+            "$pname goes off the edge!"
+        }
+        emit_event_with_override(mut room, register, "fall_off", pid, "", fmsg, item.0, item.2, item.3)
+        reboot_robot(mut room, b, item.0, register, sub, item.1, 0)
+    }
+}
+
+priv fn run_push_panels(mut room: GameRoom, b: Board, register: u64) {
+    let candidates: Vec<(u64, Dir)> = []
+    for i in 0..room.players.len() {
+        let rx = room.players[i].robot.x
+        let ry = room.players[i].robot.y
+        let tv = b.tiles.get_view(tile_idx(b, rx, ry))
+        if tv is .Some(t) {
+            if t.kind is .PushPanel && vec_contains_u64(t.registers, register) {
+                candidates.push((i, t.dir))
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return
+    }
+    let pushed_names: Vec<str> = []
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        let ok = try_step_robot(mut room, b, c.0, c.1, 0, register, "push_panel")
+        if ok {
+            pushed_names.push(room.players[c.0].name.clone())
+        }
+    }
+    if !pushed_names.is_empty() {
+        let joined = std.text.join(pushed_names, ", ")
+        emit_event(mut room, register, "push_panel", -1, "", "Push panels shove: $joined.", [])
+    }
+}
+
+priv fn run_gears(mut room: GameRoom, b: Board, register: u64) {
+    let rotated: Vec<str> = []
+    for i in 0..room.players.len() {
+        let rx = room.players[i].robot.x
+        let ry = room.players[i].robot.y
+        let tv = b.tiles.get_view(tile_idx(b, rx, ry))
+        if tv is .Some(t) {
+            if t.kind is .GearCw {
+                room.players[i].robot.dir = dir_cw(room.players[i].robot.dir)
+                rotated.push("${room.players[i].name} (CW)")
+            } else if t.kind is .GearCcw {
+                room.players[i].robot.dir = dir_ccw(room.players[i].robot.dir)
+                rotated.push("${room.players[i].name} (CCW)")
+            }
+        }
+    }
+    if !rotated.is_empty() {
+        let joined = std.text.join(rotated, ", ")
+        emit_event(mut room, register, "gear", -1, "", "Gears rotate: $joined.", [])
+    }
+}
+
+priv fn trace_laser(
+    room: GameRoom,
+    b: Board,
+    start_x: u64,
+    start_y: u64,
+    d: Dir,
+    include_start: bool,
+) -> (i64, i64, Option<u64>) {
+    // Returns (end_x, end_y, hit_player_idx).
+    if include_start {
+        let occ0 = find_robot_at(room, start_x, start_y)
+        if occ0 is .Some(oidx) {
+            return (start_x.to_i64(), start_y.to_i64(), .Some(oidx))
+        }
+    }
+    let cx = start_x
+    let cy = start_y
+    loop {
+        if !can_step_between(b, cx, cy, d) {
+            break
+        }
+        let nx = cx.to_i64() + dir_dx(d)
+        let ny = cy.to_i64() + dir_dy(d)
+        if !in_bounds(b, nx, ny) {
+            break
+        }
+        cx = nx.to_u64()
+        cy = ny.to_u64()
+        let occ = find_robot_at(room, cx, cy)
+        if occ is .Some(oidx) {
+            return (cx.to_i64(), cy.to_i64(), .Some(oidx))
+        }
+    }
+    (cx.to_i64(), cy.to_i64(), .None)
+}
+
+priv fn run_board_lasers(mut room: GameRoom, b: Board, register: u64) {
+    if b.lasers.is_empty() {
+        return
+    }
+    let beams: Vec<LaserBeam> = []
+    let hit_notes: Vec<str> = []
+
+    for i in 0..b.lasers.len() {
+        let l = b.lasers[i]
+        let tr = trace_laser(room, b, l.x, l.y, l.dir, true)
+        beams.push(LaserBeam {
+            x1: l.x.to_i64()
+            y1: l.y.to_i64()
+            x2: tr.0
+            y2: tr.1
+            kind: "board"
+            shooter_id: -1
+        })
+        if tr.2 is .Some(hidx) {
+            let dealt = draw_fault_to_discard(mut room, hidx, l.strength, register)
+            hit_notes.push("${room.players[hidx].name} (${format_fault_notes(dealt)})")
+        }
+    }
+
+    let msg = if hit_notes.is_empty() {
+        "Board lasers fire across the arena."
+    } else {
+        "Board lasers hit: ${std.text.join(hit_notes, ", ")}."
+    }
+    emit_event(mut room, register, "board_laser", -1, "", msg, move beams)
+}
+
+priv fn run_robot_lasers(mut room: GameRoom, b: Board, register: u64) {
+    let beams: Vec<LaserBeam> = []
+    let hit_notes: Vec<str> = []
+
+    for i in 0..room.players.len() {
+        if room.players[i].robot.rebooting {
+            continue
+        }
+        let rx = room.players[i].robot.x
+        let ry = room.players[i].robot.y
+        let rd = room.players[i].robot.dir
+        let tr = trace_laser(room, b, rx, ry, rd, false)
+        // Skip zero-length beams blocked immediately by an adjacent wall/edge.
+        if tr.0 == rx.to_i64() && tr.1 == ry.to_i64() && tr.2 is .None {
+            continue
+        }
+        beams.push(LaserBeam {
+            x1: rx.to_i64()
+            y1: ry.to_i64()
+            x2: tr.0
+            y2: tr.1
+            kind: "robot"
+            shooter_id: room.players[i].id.to_i64()
+        })
+        if tr.2 is .Some(hidx) {
+            let dealt = draw_fault_to_discard(mut room, hidx, 1, register)
+            hit_notes.push("${room.players[i].name} hits ${room.players[hidx].name} (${format_fault_notes(dealt)})")
+        }
+    }
+
+    if !beams.is_empty() {
+        let msg = if hit_notes.is_empty() {
+            "Robots fire forward lasers (no hits)."
+        } else {
+            "Robot lasers: ${std.text.join(hit_notes, ", ")}."
+        }
+        emit_event(mut room, register, "robot_laser", -1, "", msg, move beams)
+    }
+}
+
+priv fn run_energy_and_checkpoints(mut room: GameRoom, b: Board, register: u64) -> bool {
+    // Returns true if a player won the game.
+    let notes: Vec<str> = []
+    for i in 0..room.players.len() {
+        let rx = room.players[i].robot.x
+        let ry = room.players[i].robot.y
+        let tv = b.tiles.get_view(tile_idx(b, rx, ry))
+        if tv is .Some(t) {
+            if t.kind is .Energy {
+                room.players[i].robot.energy += 1
+                notes.push("${room.players[i].name} gains +1 energy")
+            } else if t.kind is .Checkpoint && t.param == room.players[i].robot.next_checkpoint {
+                let reached = t.param
+                room.players[i].robot.next_checkpoint += 1
+                if room.players[i].robot.next_checkpoint > b.checkpoint_count {
+                    room.phase = "finished"
+                    room.winner_id = room.players[i].id.to_i64()
+                    room.winner_name = room.players[i].name.clone()
+                    emit_event(
+                        mut room,
+                        register,
+                        "energy_checkpoint",
+                        room.players[i].id.to_i64(),
+                        "",
+                        "${room.players[i].name} reaches Checkpoint $reached and WINS!",
+                        [],
+                    )
+                    return true
+                }
+                notes.push("${room.players[i].name} reaches Checkpoint $reached")
+            }
+        }
+    }
+    if !notes.is_empty() {
+        emit_event(mut room, register, "energy_checkpoint", -1, "", "${std.text.join(notes, "; ")}.", [])
+    }
+    false
+}
+
+// ============================================================
+// Public API: Execute Full Round (Phase 2 Registers 1..5 + Phase 3 Cleanup)
+// ============================================================
+
+pub fn execute_round(mut room: GameRoom) {
+    let board_opt = get_board(room.board_id)
+    let .Some(b) = board_opt else {
+        return
+    }
+
+    room.last_round_events.clear()
+    room.last_round_num = room.round
+    room.last_notice = ""
+    room.version += 1
+
+    let n = room.players.len()
+    let last_resolved: Vec<Option<CardKind>> = Vec.filled(n, .None)
+    let consumed_slots: Vec<Vec<bool>> = Vec.with_capacity(n)
+    for i in 0..n {
+        consumed_slots.push(Vec.filled(room.players[i].locked_program.len(), false))
+    }
+    let rng = Rng.new(room.rng_state)
+
+    // Phase 2: Registers 1..5.
+    for r in 1..=5 {
+        if room.phase == "finished" {
+            break
+        }
+
+        // 2.1 Priority determination.
+        let order = compute_priority_order(room, b)
+        let order_names: Vec<str> = []
+        for oi in 0..order.len() {
+            order_names.push(room.players[order[oi]].name.clone())
+        }
+        let pmsg = if order_names.is_empty() {
+            "Register $r priority: no active robots."
+        } else {
+            "Register $r priority: ${std.text.join(order_names, " -> ")}."
+        }
+        emit_event(mut room, r, "priority", -1, "", pmsg, [])
+
+        // 2.2 Card execution in priority order.
+        for oi in 0..order.len() {
+            let pidx = order[oi]
+            if room.players[pidx].robot.rebooting {
+                continue
+            }
+            let slot = r - 1
+            if slot < room.players[pidx].locked_program.len() {
+                let card = room.players[pidx].locked_program[slot]
+                let returned = execute_card_slot(mut room, b, pidx, r, card, mut last_resolved, mut rng)
+                if returned {
+                    consumed_slots[pidx][slot] = true
+                }
+            }
+        }
+
+        // 2.3a Express conveyors move 1 tile.
+        run_conveyors(mut room, b, r, true)
+
+        // 2.3b All conveyors (express + standard) move 1 tile.
+        run_conveyors(mut room, b, r, false)
+
+        // 2.4 Push panels active on register r.
+        run_push_panels(mut room, b, r)
+
+        // 2.5 Gears rotate occupying robots.
+        run_gears(mut room, b, r)
+
+        // 2.6 Board lasers fire first, then robot lasers.
+        run_board_lasers(mut room, b, r)
+        run_robot_lasers(mut room, b, r)
+
+        // 2.7 Energy spaces & checkpoints (immediate win check).
+        let won = run_energy_and_checkpoints(mut room, b, r)
+        if won {
+            break
+        }
+    }
+
+    room.rng_state = rng.state
+
+    // Phase 3: Cleanup (preserve jammed_registers across rounds; snapshot last_locked_program).
+    for i in 0..n {
+        room.players[i].last_locked_program = room.players[i].locked_program.clone()
+        let lp_len = room.players[i].locked_program.len()
+        for s in 0..lp_len {
+            if !consumed_slots[i][s] {
+                let c = room.players[i].locked_program[s]
+                room.players[i].discard.push(c)
+            }
+        }
+        room.players[i].locked_program.clear()
+        for h in 0..room.players[i].hand.len() {
+            let c = room.players[i].hand[h]
+            room.players[i].discard.push(c)
+        }
+        room.players[i].hand.clear()
+        room.players[i].locked = false
+        room.players[i].robot.rebooting = false
+    }
+
+    room.round += 1
+    if room.phase != "finished" {
+        deal_hands(mut room)
+        emit_event(mut room, 0, "cleanup", -1, "", "Cleanup complete. New hands dealt for Round ${room.round}.", [])
+    } else {
+        sync_fault_counts(mut room)
+        emit_event(mut room, 0, "cleanup", room.winner_id, "", "Game finished! ${room.winner_name} wins!", [])
+    }
+}

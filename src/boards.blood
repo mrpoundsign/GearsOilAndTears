@@ -1,0 +1,731 @@
+namespace goat
+
+// Wall bitmask constants: 1=N, 2=E, 4=S, 8=W.
+pub const WALL_N: u64 = 1
+pub const WALL_E: u64 = 2
+pub const WALL_S: u64 = 4
+pub const WALL_W: u64 = 8
+
+// ============================================================
+// Enum <-> canonical string helpers
+// ============================================================
+
+pub fn dir_to_str(d: Dir) -> str {
+    match d {
+        .N => "N"
+        .E => "E"
+        .S => "S"
+        .W => "W"
+    }
+}
+
+priv fn str_to_dir(s: str) -> Option<Dir> {
+    if s == "N" {
+        return .Some(.N)
+    }
+    if s == "E" {
+        return .Some(.E)
+    }
+    if s == "S" {
+        return .Some(.S)
+    }
+    if s == "W" {
+        return .Some(.W)
+    }
+    .None
+}
+
+pub fn dir_opposite(d: Dir) -> Dir {
+    match d {
+        .N => .S
+        .E => .W
+        .S => .N
+        .W => .E
+    }
+}
+
+pub fn dir_wall_bit(d: Dir) -> u64 {
+    match d {
+        .N => WALL_N
+        .E => WALL_E
+        .S => WALL_S
+        .W => WALL_W
+    }
+}
+
+pub fn tile_kind_to_str(k: TileKind) -> str {
+    match k {
+        .Floor => "floor"
+        .Pit => "pit"
+        .Conveyor => "conveyor"
+        .ExpressConveyor => "express_conveyor"
+        .GearCw => "gear_cw"
+        .GearCcw => "gear_ccw"
+        .PushPanel => "push_panel"
+        .Energy => "energy"
+        .Reboot => "reboot"
+        .Antenna => "antenna"
+        .Spawn => "spawn"
+        .Checkpoint => "checkpoint"
+    }
+}
+
+pub fn card_kind_to_str(k: CardKind) -> str {
+    match k {
+        .Move1 => "move1"
+        .Move2 => "move2"
+        .Move3 => "move3"
+        .BackUp => "backup"
+        .TurnLeft => "turn_left"
+        .TurnRight => "turn_right"
+        .UTurn => "u_turn"
+        .PowerUp => "power_up"
+        .Again => "again"
+        .Glitch => "glitch"
+        .ShortCircuit => "short_circuit"
+        .RebootFault => "reboot_fault"
+        .FeedbackLoop => "feedback_loop"
+    }
+}
+
+pub fn card_name(k: CardKind) -> str {
+    match k {
+        .Move1 => "Move 1"
+        .Move2 => "Move 2"
+        .Move3 => "Move 3"
+        .BackUp => "Back Up"
+        .TurnLeft => "Turn Left"
+        .TurnRight => "Turn Right"
+        .UTurn => "U-Turn"
+        .PowerUp => "Power Up"
+        .Again => "Again"
+        .Glitch => "Glitch"
+        .ShortCircuit => "Short Circuit"
+        .RebootFault => "Reboot Fault"
+        .FeedbackLoop => "Feedback Loop"
+    }
+}
+
+pub fn card_is_fault(k: CardKind) -> bool {
+    match k {
+        .Glitch => true
+        .ShortCircuit => true
+        .RebootFault => true
+        .FeedbackLoop => true
+        _ => false
+    }
+}
+
+pub fn short_circuit_detail(variant: u64) -> str {
+    match variant {
+        1 => "Move 2 → Turn Left"
+        2 => "Back 3 → Turn Right"
+        3 => "Turn Left → Move 2"
+        4 => "Turn Right → Move 2"
+        5 => "U-Turn → Move 2"
+        _ => "Move 2 → Turn Left"
+    }
+}
+
+pub fn card_to_view(c: Card) -> CardView {
+    let detail = if c.kind is .ShortCircuit {
+        short_circuit_detail(c.variant)
+    } else {
+        ""
+    }
+    CardView {
+        id: c.id
+        kind: card_kind_to_str(c.kind)
+        name: card_name(c.kind)
+        priority: c.priority
+        is_fault: card_is_fault(c.kind)
+        variant: c.variant
+        detail: detail
+    }
+}
+
+pub fn board_to_view(b: Board) -> BoardView {
+    let tiles: Vec<TileView> = Vec.with_capacity(b.tiles.len())
+    for i in 0..b.tiles.len() {
+        let t = b.tiles.get_view(i)
+        if t is .Some(tv) {
+            tiles.push(TileView {
+                x: tv.x
+                y: tv.y
+                kind: tile_kind_to_str(tv.kind)
+                dir: dir_to_str(tv.dir)
+                turn: tv.turn.clone()
+                walls: tv.walls
+                registers: tv.registers.clone()
+                param: tv.param
+            })
+        }
+    }
+    let lasers: Vec<BoardLaserView> = Vec.with_capacity(b.lasers.len())
+    for i in 0..b.lasers.len() {
+        let l = b.lasers[i]
+        lasers.push(BoardLaserView {
+            x: l.x
+            y: l.y
+            dir: dir_to_str(l.dir)
+            strength: l.strength
+        })
+    }
+    BoardView {
+        id: b.id.clone()
+        name: b.name.clone()
+        difficulty: b.difficulty.clone()
+        width: b.width
+        height: b.height
+        checkpoint_count: b.checkpoint_count
+        description: b.description.clone()
+        tiles: tiles
+        lasers: lasers
+    }
+}
+
+// ============================================================
+// Deterministic LCG PRNG & Deck/Code Helpers
+// ============================================================
+
+@derive(Copy)
+pub struct Rng {
+    pub state: u64
+}
+
+pub fn Rng.new(seed: u64) -> Rng {
+    let s = if seed == 0 { 0x9e3779b97f4a7c15 } else { seed }
+    Rng { state: s }
+}
+
+@overflow(wrap)
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    r.state = r.state * 6364136223846793005 + 1442695040888963407
+    // Xorshift mix for better low-bit quality.
+    let z = r.state
+    let z2 = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    let z3 = (z2 ^ (z2 >> 27)) * 0x94d049bb133111eb
+    z3 ^ (z3 >> 31)
+}
+
+pub fn Rng.next_range(mut r: Rng, bound: u64) -> u64 {
+    if bound == 0 {
+        return 0
+    }
+    r.next_u64() % bound
+}
+
+pub fn shuffle_cards(mut cards: Vec<Card>, mut rng: Rng) {
+    let n = cards.len()
+    if n < 2 {
+        return
+    }
+    loop (i: u64 = n - 1) {
+        if i == 0 {
+            break
+        }
+        let j = rng.next_range(i + 1)
+        if i != j {
+            let tmp = cards[i]
+            cards[i] = cards[j]
+            cards[j] = tmp
+        }
+        continue(i - 1)
+    }
+}
+
+pub fn generate_join_code(mut rng: Rng) -> str {
+    let alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    let len = alphabet.len()
+    let out = ""
+    for _ in 0..5 {
+        let idx = rng.next_range(len)
+        out.push(alphabet[idx..idx + 1])
+    }
+    out
+}
+
+// Build the standard 20-card starter programming deck:
+// Move 1 x5, Move 2 x3, Move 3 x1, Back Up x1, Turn Left x3,
+// Turn Right x3, U-Turn x1, Power Up x1, Again x2.
+pub fn build_starter_deck(mut next_id: u64) -> Vec<Card> {
+    let deck: Vec<Card> = Vec.with_capacity(20)
+    // Move 1 (x5)
+    let p_m1: Vec<u64> = [490, 520, 560, 610, 650]
+    for i in 0..p_m1.len() {
+        deck.push(Card { id: next_id, kind: .Move1, priority: p_m1[i] })
+        next_id += 1
+    }
+    // Move 2 (x3)
+    let p_m2: Vec<u64> = [670, 720, 770]
+    for i in 0..p_m2.len() {
+        deck.push(Card { id: next_id, kind: .Move2, priority: p_m2[i] })
+        next_id += 1
+    }
+    // Move 3 (x1)
+    deck.push(Card { id: next_id, kind: .Move3, priority: 820 })
+    next_id += 1
+    // Back Up (x1)
+    deck.push(Card { id: next_id, kind: .BackUp, priority: 430 })
+    next_id += 1
+    // Turn Left (x3)
+    let p_tl: Vec<u64> = [110, 230, 350]
+    for i in 0..p_tl.len() {
+        deck.push(Card { id: next_id, kind: .TurnLeft, priority: p_tl[i] })
+        next_id += 1
+    }
+    // Turn Right (x3)
+    let p_tr: Vec<u64> = [140, 260, 380]
+    for i in 0..p_tr.len() {
+        deck.push(Card { id: next_id, kind: .TurnRight, priority: p_tr[i] })
+        next_id += 1
+    }
+    // U-Turn (x1)
+    deck.push(Card { id: next_id, kind: .UTurn, priority: 50 })
+    next_id += 1
+    // Power Up (x1)
+    deck.push(Card { id: next_id, kind: .PowerUp, priority: 90 })
+    next_id += 1
+    // Again (x2)
+    let p_ag: Vec<u64> = [170, 290]
+    for i in 0..p_ag.len() {
+        deck.push(Card { id: next_id, kind: .Again, priority: p_ag[i] })
+        next_id += 1
+    }
+    deck
+}
+
+// Build the shared 42-card mixed Fault supply deck:
+// 30 Glitch, 5 Short Circuit, 4 Feedback Loop, 3 Reboot Fault.
+pub fn build_fault_supply(mut next_id: u64, mut rng: Rng) -> Vec<Card> {
+    let deck: Vec<Card> = Vec.with_capacity(42)
+    for _ in 0..30 {
+        deck.push(Card { id: next_id, kind: .Glitch, priority: 0 })
+        next_id += 1
+    }
+    for v in 1..=5 {
+        deck.push(Card { id: next_id, kind: .ShortCircuit, priority: 0, variant: v })
+        next_id += 1
+    }
+    for _ in 0..4 {
+        deck.push(Card { id: next_id, kind: .FeedbackLoop, priority: 0 })
+        next_id += 1
+    }
+    for _ in 0..3 {
+        deck.push(Card { id: next_id, kind: .RebootFault, priority: 0 })
+        next_id += 1
+    }
+    shuffle_cards(mut deck, mut rng)
+    deck
+}
+
+// ============================================================
+// Board Construction Helpers
+// ============================================================
+
+priv fn make_empty_board(
+    id: str,
+    name: str,
+    difficulty: str,
+    width: u64,
+    height: u64,
+    checkpoint_count: u64,
+    description: str,
+) -> Board {
+    let total = width * height
+    let tiles: Vec<Tile> = Vec.with_capacity(total)
+    for y in 0..height {
+        for x in 0..width {
+            tiles.push(Tile {
+                x: x
+                y: y
+                kind: .Floor
+                dir: .N
+                turn: ""
+                walls: 0
+                registers: []
+                param: 0
+            })
+        }
+    }
+    Board {
+        id: id.clone()
+        name: name.clone()
+        difficulty: difficulty.clone()
+        width: width
+        height: height
+        checkpoint_count: checkpoint_count
+        description: description.clone()
+        tiles: tiles
+        lasers: []
+    }
+}
+
+priv fn set_tile(
+    mut b: Board,
+    x: u64,
+    y: u64,
+    kind: TileKind,
+    dir: Dir,
+    turn: str,
+    param: u64,
+) {
+    let idx = y * b.width + x
+    let walls = b.tiles[idx].walls
+    b.tiles[idx] = Tile {
+        x: x
+        y: y
+        kind: kind
+        dir: dir
+        turn: turn.clone()
+        walls: walls
+        registers: []
+        param: param
+    }
+}
+
+priv fn set_push_panel(
+    mut b: Board,
+    x: u64,
+    y: u64,
+    push_dir: Dir,
+    regs: Vec<u64>,
+) {
+    let idx = y * b.width + x
+    let walls = b.tiles[idx].walls
+    b.tiles[idx] = Tile {
+        x: x
+        y: y
+        kind: .PushPanel
+        dir: push_dir
+        turn: ""
+        walls: walls
+        registers: regs.clone()
+        param: 0
+    }
+    // Push panels are mounted on the wall opposite the push direction.
+    add_wall(mut b, x, y, dir_opposite(push_dir))
+}
+
+priv fn add_wall(mut b: Board, x: u64, y: u64, d: Dir) {
+    let idx = y * b.width + x
+    b.tiles[idx].walls |= dir_wall_bit(d)
+    // Mirror the wall onto the adjacent in-bounds tile for symmetry.
+    match d {
+        .N => {
+            if y > 0 {
+                let nidx = (y - 1) * b.width + x
+                b.tiles[nidx].walls |= WALL_S
+            }
+        }
+        .S => {
+            if y + 1 < b.height {
+                let nidx = (y + 1) * b.width + x
+                b.tiles[nidx].walls |= WALL_N
+            }
+        }
+        .W => {
+            if x > 0 {
+                let nidx = y * b.width + (x - 1)
+                b.tiles[nidx].walls |= WALL_E
+            }
+        }
+        .E => {
+            if x + 1 < b.width {
+                let nidx = y * b.width + (x + 1)
+                b.tiles[nidx].walls |= WALL_W
+            }
+        }
+    }
+}
+
+priv fn add_laser(mut b: Board, x: u64, y: u64, d: Dir, strength: u64) {
+    add_wall(mut b, x, y, dir_opposite(d))
+    b.lasers.push(BoardLaser {
+        x: x
+        y: y
+        dir: d
+        strength: strength
+    })
+}
+
+// ============================================================
+// Arena 1: Assembly Line (10x10, Beginner, 3 Checkpoints)
+// ============================================================
+
+priv fn build_assembly_line() -> Board {
+    let b = make_empty_board(
+        "assembly_line",
+        "Assembly Line",
+        "Beginner",
+        10,
+        10,
+        3,
+        "A welcoming factory floor with twin conveyor lanes, gentle turns, and light laser coverage.",
+    )
+
+    // Starting bay (south row, facing North).
+    set_tile(mut b, 0, 9, .Antenna, .N, "", 0)
+    set_tile(mut b, 0, 8, .Reboot, .E, "", 0)
+    set_tile(mut b, 2, 9, .Spawn, .N, "", 1)
+    set_tile(mut b, 3, 9, .Spawn, .N, "", 2)
+    set_tile(mut b, 4, 9, .Spawn, .N, "", 3)
+    set_tile(mut b, 5, 9, .Spawn, .N, "", 4)
+    set_tile(mut b, 6, 9, .Spawn, .N, "", 5)
+    set_tile(mut b, 7, 9, .Spawn, .N, "", 6)
+
+    // Twin normal conveyor lanes.
+    for y in 3..=6 {
+        set_tile(mut b, 2, y, .Conveyor, .N, "", 0)
+        set_tile(mut b, 7, y, .Conveyor, .S, "", 0)
+    }
+
+    // Central express belt heading East.
+    for x in 3..=6 {
+        set_tile(mut b, x, 4, .ExpressConveyor, .E, "", 0)
+    }
+
+    // Gears.
+    set_tile(mut b, 4, 6, .GearCw, .N, "", 0)
+    set_tile(mut b, 5, 6, .GearCcw, .N, "", 0)
+    set_tile(mut b, 3, 2, .GearCw, .N, "", 0)
+    set_tile(mut b, 6, 2, .GearCcw, .N, "", 0)
+
+    // Energy pads.
+    set_tile(mut b, 1, 4, .Energy, .N, "", 0)
+    set_tile(mut b, 8, 4, .Energy, .N, "", 0)
+    set_tile(mut b, 5, 1, .Energy, .N, "", 0)
+
+    // Two forgiving corner pits.
+    set_tile(mut b, 0, 0, .Pit, .N, "", 0)
+    set_tile(mut b, 9, 0, .Pit, .N, "", 0)
+
+    // Checkpoints 1 -> 2 -> 3.
+    set_tile(mut b, 8, 6, .Checkpoint, .N, "", 1)
+    set_tile(mut b, 1, 3, .Checkpoint, .N, "", 2)
+    set_tile(mut b, 5, 0, .Checkpoint, .N, "", 3)
+
+    // Light push panels in the upper center.
+    set_push_panel(mut b, 4, 3, .S, [2, 4])
+    set_push_panel(mut b, 5, 3, .N, [1, 3, 5])
+
+    // Short tactical baffle walls.
+    add_wall(mut b, 4, 5, .E)
+    add_wall(mut b, 5, 2, .E)
+
+    // Two light corridor lasers.
+    add_laser(mut b, 0, 5, .E, 1)
+    add_laser(mut b, 9, 2, .W, 1)
+
+    b
+}
+
+// ============================================================
+// Arena 2: Crossfire Foundry (12x10, Intermediate, 3 Checkpoints)
+// ============================================================
+
+priv fn build_crossfire_foundry() -> Board {
+    let b = make_empty_board(
+        "crossfire_foundry",
+        "Crossfire Foundry",
+        "Intermediate",
+        12,
+        10,
+        3,
+        "Dual-strength laser corridors, criss-crossing express belts, and timed push panels.",
+    )
+
+    // Starting bay (west side, facing East).
+    set_tile(mut b, 0, 0, .Antenna, .E, "", 0)
+    set_tile(mut b, 0, 9, .Reboot, .N, "", 0)
+    set_tile(mut b, 1, 2, .Spawn, .E, "", 1)
+    set_tile(mut b, 1, 3, .Spawn, .E, "", 2)
+    set_tile(mut b, 1, 4, .Spawn, .E, "", 3)
+    set_tile(mut b, 1, 5, .Spawn, .E, "", 4)
+    set_tile(mut b, 1, 6, .Spawn, .E, "", 5)
+    set_tile(mut b, 1, 7, .Spawn, .E, "", 6)
+
+    // Upper and lower express belt highways.
+    for x in 3..=7 {
+        set_tile(mut b, x, 2, .ExpressConveyor, .E, "", 0)
+    }
+    set_tile(mut b, 8, 2, .ExpressConveyor, .S, "cw", 0)
+    for x in 4..=8 {
+        set_tile(mut b, x, 7, .ExpressConveyor, .W, "", 0)
+    }
+    set_tile(mut b, 3, 7, .ExpressConveyor, .N, "cw", 0)
+
+    // Central vertical lanes.
+    for y in 3..=6 {
+        set_tile(mut b, 5, y, .ExpressConveyor, .N, "", 0)
+        set_tile(mut b, 6, y, .Conveyor, .S, "", 0)
+    }
+
+    // Tactical pits flanking the foundry floor.
+    set_tile(mut b, 4, 1, .Pit, .N, "", 0)
+    set_tile(mut b, 7, 1, .Pit, .N, "", 0)
+    set_tile(mut b, 4, 8, .Pit, .N, "", 0)
+    set_tile(mut b, 7, 8, .Pit, .N, "", 0)
+
+    // Gears.
+    set_tile(mut b, 3, 4, .GearCw, .N, "", 0)
+    set_tile(mut b, 3, 5, .GearCcw, .N, "", 0)
+    set_tile(mut b, 9, 4, .GearCw, .N, "", 0)
+    set_tile(mut b, 9, 5, .GearCcw, .N, "", 0)
+
+    // Energy pads.
+    set_tile(mut b, 2, 0, .Energy, .N, "", 0)
+    set_tile(mut b, 2, 9, .Energy, .N, "", 0)
+    set_tile(mut b, 10, 1, .Energy, .N, "", 0)
+    set_tile(mut b, 10, 8, .Energy, .N, "", 0)
+
+    // Timed push panels.
+    set_push_panel(mut b, 4, 4, .E, [1, 3, 5])
+    set_push_panel(mut b, 7, 5, .W, [2, 4])
+    set_push_panel(mut b, 10, 4, .N, [2, 4])
+    set_push_panel(mut b, 10, 5, .S, [1, 3, 5])
+
+    // Checkpoints 1 -> 2 -> 3.
+    set_tile(mut b, 8, 4, .Checkpoint, .N, "", 1)
+    set_tile(mut b, 5, 0, .Checkpoint, .N, "", 2)
+    set_tile(mut b, 11, 5, .Checkpoint, .N, "", 3)
+
+    // Backstop wall for horizontal laser lane.
+    add_wall(mut b, 7, 6, .E)
+    add_wall(mut b, 8, 1, .E)
+
+    // Crossfire lasers (avoiding spawn bay exits).
+    add_laser(mut b, 2, 1, .E, 1)
+    add_laser(mut b, 11, 6, .W, 2)
+    add_laser(mut b, 10, 0, .S, 1)
+    add_laser(mut b, 10, 9, .N, 1)
+
+    b
+}
+
+// ============================================================
+// Arena 3: Pitfall Gauntlet (12x10, Advanced, 4 Checkpoints)
+// ============================================================
+
+priv fn build_pitfall_gauntlet() -> Board {
+    let b = make_empty_board(
+        "pitfall_gauntlet",
+        "Pitfall Gauntlet",
+        "Advanced",
+        12,
+        10,
+        4,
+        "Hazard-packed test chamber with deep pits, express chutes, aggressive push panels, and 4 checkpoints.",
+    )
+
+    // Starting bay (south row, split around center lane, facing North).
+    set_tile(mut b, 0, 9, .Antenna, .N, "", 0)
+    set_tile(mut b, 11, 9, .Reboot, .N, "", 0)
+    set_tile(mut b, 2, 9, .Spawn, .N, "", 1)
+    set_tile(mut b, 3, 9, .Spawn, .N, "", 2)
+    set_tile(mut b, 4, 9, .Spawn, .N, "", 3)
+    set_tile(mut b, 7, 9, .Spawn, .N, "", 4)
+    set_tile(mut b, 8, 9, .Spawn, .N, "", 5)
+    set_tile(mut b, 9, 9, .Spawn, .N, "", 6)
+
+    // Deep pit clusters creating narrow tactical bridges.
+    set_tile(mut b, 1, 5, .Pit, .N, "", 0)
+    set_tile(mut b, 2, 5, .Pit, .N, "", 0)
+    set_tile(mut b, 5, 6, .Pit, .N, "", 0)
+    set_tile(mut b, 6, 6, .Pit, .N, "", 0)
+    set_tile(mut b, 5, 3, .Pit, .N, "", 0)
+    set_tile(mut b, 6, 3, .Pit, .N, "", 0)
+    set_tile(mut b, 9, 4, .Pit, .N, "", 0)
+    set_tile(mut b, 10, 4, .Pit, .N, "", 0)
+    set_tile(mut b, 0, 0, .Pit, .N, "", 0)
+    set_tile(mut b, 11, 0, .Pit, .N, "", 0)
+
+    // Express conveyor chutes hugging the pit edges.
+    for y in 4..=7 {
+        set_tile(mut b, 3, y, .ExpressConveyor, .N, "", 0)
+    }
+    for y in 2..=5 {
+        set_tile(mut b, 8, y, .ExpressConveyor, .S, "", 0)
+    }
+    for x in 4..=7 {
+        set_tile(mut b, x, 2, .ExpressConveyor, .E, "", 0)
+        set_tile(mut b, x, 7, .ExpressConveyor, .W, "", 0)
+    }
+
+    // Outer normal conveyor bypasses.
+    for y in 2..=4 {
+        set_tile(mut b, 0, y, .Conveyor, .N, "", 0)
+    }
+    for y in 2..=5 {
+        set_tile(mut b, 11, y, .Conveyor, .S, "", 0)
+    }
+
+    // Gears.
+    set_tile(mut b, 4, 4, .GearCw, .N, "", 0)
+    set_tile(mut b, 7, 5, .GearCcw, .N, "", 0)
+    set_tile(mut b, 2, 1, .GearCcw, .N, "", 0)
+    set_tile(mut b, 9, 8, .GearCw, .N, "", 0)
+
+    // Energy pads.
+    set_tile(mut b, 5, 4, .Energy, .N, "", 0)
+    set_tile(mut b, 6, 5, .Energy, .N, "", 0)
+    set_tile(mut b, 1, 8, .Energy, .N, "", 0)
+    set_tile(mut b, 10, 1, .Energy, .N, "", 0)
+
+    // Aggressive push panels aimed toward the moat.
+    set_push_panel(mut b, 3, 3, .E, [1, 3, 5])
+    set_push_panel(mut b, 8, 6, .W, [2, 4])
+    set_push_panel(mut b, 5, 2, .S, [1, 3, 5])
+    set_push_panel(mut b, 6, 7, .N, [2, 4])
+
+    // Checkpoints 1 -> 2 -> 3 -> 4.
+    set_tile(mut b, 1, 3, .Checkpoint, .N, "", 1)
+    set_tile(mut b, 5, 0, .Checkpoint, .N, "", 2)
+    set_tile(mut b, 10, 6, .Checkpoint, .N, "", 3)
+    set_tile(mut b, 6, 4, .Checkpoint, .N, "", 4)
+
+    // Heavy gauntlet lasers.
+    add_laser(mut b, 0, 6, .E, 2)
+    add_laser(mut b, 11, 3, .W, 2)
+    add_laser(mut b, 4, 0, .S, 1)
+    add_laser(mut b, 7, 8, .N, 1)
+
+    b
+}
+
+// ============================================================
+// Public Board Registry
+// ============================================================
+
+priv fn board_summary(b: Board) -> BoardSummaryView {
+    BoardSummaryView {
+        id: b.id.clone()
+        name: b.name.clone()
+        difficulty: b.difficulty.clone()
+        width: b.width
+        height: b.height
+        checkpoint_count: b.checkpoint_count
+        description: b.description.clone()
+    }
+}
+
+pub fn get_board(id: str) -> Option<Board> {
+    if id == "assembly_line" {
+        return .Some(build_assembly_line())
+    }
+    if id == "crossfire_foundry" {
+        return .Some(build_crossfire_foundry())
+    }
+    if id == "pitfall_gauntlet" {
+        return .Some(build_pitfall_gauntlet())
+    }
+    .None
+}
+
+pub fn list_board_summaries() -> Vec<BoardSummaryView> {
+    [
+        board_summary(build_assembly_line())
+        board_summary(build_crossfire_foundry())
+        board_summary(build_pitfall_gauntlet())
+    ]
+}

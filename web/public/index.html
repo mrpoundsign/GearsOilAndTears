@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0c121b" />
+    <title>GOAT — Gears, Oil And Tears</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="app-header" id="app-header">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="33" height="33" rx="7" fill="#0c121b" stroke="#38bdf8" stroke-width="1.8" />
+          <path d="M 13.5 11.5 L 7.5 4.5 L 13 6.8 L 16.5 10.8 Z" fill="#f59e0b" stroke="#fde68a" stroke-width="0.9" stroke-linejoin="round" />
+          <path d="M 22.5 11.5 L 28.5 4.5 L 23 6.8 L 19.5 10.8 Z" fill="#f59e0b" stroke="#fde68a" stroke-width="0.9" stroke-linejoin="round" />
+          <polygon points="10.2,13.5 4.5,12 6.8,17.2 10.8,17.2" fill="#182232" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round" />
+          <polygon points="25.8,13.5 31.5,12 29.2,17.2 25.2,17.2" fill="#182232" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round" />
+          <polygon points="12.5,10.2 23.5,10.2 26.5,17 22.5,27 18,30.5 13.5,27 9.5,17" fill="#182232" stroke="#38bdf8" stroke-width="1.6" stroke-linejoin="round" />
+          <rect x="11.8" y="15.8" width="5.2" height="3" rx="0.8" fill="#38bdf8" />
+          <rect x="19" y="15.8" width="5.2" height="3" rx="0.8" fill="#38bdf8" />
+          <polygon points="15.8,21.4 20.2,21.4 18,25.2" fill="#f59e0b" />
+          <rect x="16.9" y="25.2" width="2.2" height="3" rx="0.6" fill="#64748b" />
+          <path d="M 23.2 20.4 Q 25.4 23.2 23.2 25 Q 21 23.2 23.2 20.4 Z" fill="#38bdf8" />
+        </svg>
+        <div class="brand-text">
+          <h1>GOAT</h1>
+          <p class="brand-sub" id="brand-sub">Gears, Oil And Tears</p>
+        </div>
+      </div>
+
+      <div class="header-status" id="header-status" hidden>
+        <span class="pill pill-code" id="header-code">CODE: -----</span>
+        <span class="pill pill-round" id="header-round">Lobby</span>
+      </div>
+
+      <nav class="header-actions" id="header-actions" aria-label="Game controls">
+        <div class="view-toggle" id="view-toggle" role="group" aria-label="Display layout" hidden>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-view-controller">Controller</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-view-full">Full Board</button>
+        </div>
+        <div class="audio-controls">
+          <button type="button" class="btn btn-ghost btn-icon" id="btn-sound-toggle" aria-label="Mute sound effects" aria-pressed="false" title="Toggle sound effects"></button>
+          <button type="button" class="btn btn-ghost btn-icon btn-audio-more" id="btn-sound-popover" popovertarget="sound-settings-popover" aria-label="Audio volume settings" title="Volume settings">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <polyline points="3,6 8,11 13,6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+        <button type="button" class="btn btn-ghost" id="btn-open-rules">
+          Round Order &amp; Rules
+        </button>
+        <button type="button" class="btn btn-ghost" id="btn-leave-room" hidden>
+          Leave Arena
+        </button>
+      </nav>
+    </header>
+
+    <div id="sound-settings-popover" class="sound-popover" popover="auto" aria-label="Sound settings">
+      <div class="sound-popover-row">
+        <label for="sound-volume-slider">Volume</label>
+        <span id="sound-volume-pct">55%</span>
+      </div>
+      <input type="range" id="sound-volume-slider" min="0" max="100" step="5" value="55" />
+      <div class="sound-popover-actions">
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-sound-test">Test Sound</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-sound-credits">Credits</button>
+      </div>
+    </div>
+
+    <div id="round-rail-container" class="round-rail-wrap" aria-live="polite"></div>
+
+    <div id="toast-banner" class="toast-banner" role="status" aria-live="polite" hidden></div>
+
+    <main id="app-root" class="app-main"></main>
+
+    <dialog id="rules-dialog" closedby="any" aria-labelledby="rules-title">
+      <div class="dialog-frame">
+        <header class="dialog-header">
+          <div>
+            <p class="dialog-eyebrow">Field Manual</p>
+            <h2 id="rules-title">Round Order &amp; Rules</h2>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close rules dialog">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                <line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+            </button>
+          </form>
+        </header>
+        <div class="dialog-body" id="rules-dialog-body"></div>
+        <footer class="dialog-footer dialog-footer-split">
+          <button type="button" class="btn btn-ghost" id="btn-rules-open-credits">Licenses &amp; Credits</button>
+          <form method="dialog">
+            <button type="submit" class="btn btn-primary">Back to Arena</button>
+          </form>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog id="credits-dialog" closedby="any" aria-labelledby="credits-title">
+      <div class="dialog-frame">
+        <header class="dialog-header">
+          <div>
+            <p class="dialog-eyebrow">Attribution</p>
+            <h2 id="credits-title">Sources &amp; Licenses</h2>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close licenses dialog">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                <line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+            </button>
+          </form>
+        </header>
+        <div class="dialog-body" id="credits-dialog-body"></div>
+        <footer class="dialog-footer">
+          <form method="dialog">
+            <button type="submit" class="btn btn-primary">Close</button>
+          </form>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog id="peek-board-dialog" closedby="any" aria-labelledby="peek-board-title">
+      <div class="dialog-frame">
+        <header class="dialog-header">
+          <div>
+            <p class="dialog-eyebrow">Live Snapshot</p>
+            <h2 id="peek-board-title">Arena Board</h2>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close board preview">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                <line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+            </button>
+          </form>
+        </header>
+        <div class="dialog-body peek-dialog-body" id="peek-board-body"></div>
+        <footer class="dialog-footer">
+          <form method="dialog">
+            <button type="submit" class="btn btn-primary">Back to Controller</button>
+          </form>
+        </footer>
+      </div>
+    </dialog>
+  </body>
+</html>
