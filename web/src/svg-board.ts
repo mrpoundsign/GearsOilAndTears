@@ -171,20 +171,46 @@ function renderGearGlyph(clockwise: boolean): string {
 
 function renderPushPanelGlyph(dir: Dir, registers: readonly number[]): string {
   const deg = dirToDegrees(dir);
-  const label = registers.length > 0 ? registers.join(" ") : "1 3 5";
+  const regs = registers.length > 0 ? registers : [1, 3, 5];
+  const count = regs.length;
+
+  const pillMarkup: string[] = [];
+  if (dir === "N" || dir === "S") {
+    const pillW = Math.min(48, Math.max(20, count * 8 + 8));
+    const pillX = 32 - pillW / 2;
+    const pillY = dir === "N" ? 48 : 6;
+    pillMarkup.push(
+      `<rect class="push-panel-pill" data-orient="horizontal" x="${pillX}" y="${pillY}" width="${pillW}" height="10" rx="2.5" fill="#090e16" stroke="#f59e0b" stroke-width="1" opacity="0.94"/>`,
+      `<text x="32" y="${pillY + 5.3}" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, monospace" font-size="8.6" font-weight="800" fill="#fde68a">${escapeHtml(regs.join(" "))}</text>`,
+    );
+  } else {
+    const step = count >= 5 ? 9 : 10;
+    const pillH = Math.min(50, Math.max(20, count * step + 6));
+    const pillY = 32 - pillH / 2;
+    const pillX = dir === "E" ? 6 : 48;
+    pillMarkup.push(
+      `<rect class="push-panel-pill" data-orient="vertical" x="${pillX}" y="${pillY}" width="10" height="${pillH}" rx="2.5" fill="#090e16" stroke="#f59e0b" stroke-width="1" opacity="0.94"/>`,
+    );
+    for (let i = 0; i < count; i++) {
+      const y = 32 + (i - (count - 1) / 2) * step;
+      pillMarkup.push(
+        `<text x="${pillX + 5}" y="${y}" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, monospace" font-size="8.4" font-weight="800" fill="#fde68a">${escapeHtml(String(regs[i]))}</text>`,
+      );
+    }
+  }
+
   return [
     `<g transform="rotate(${deg} 32 32)">`,
-    `<rect x="8" y="47" width="48" height="15" rx="2" fill="#3b2608" stroke="#f59e0b" stroke-width="2"/>`,
-    `<line x1="14" y1="47" x2="22" y2="62" stroke="#f59e0b" stroke-width="2.5"/>`,
-    `<line x1="28" y1="47" x2="36" y2="62" stroke="#f59e0b" stroke-width="2.5"/>`,
-    `<line x1="42" y1="47" x2="50" y2="62" stroke="#f59e0b" stroke-width="2.5"/>`,
-    `<rect x="14" y="39" width="36" height="8" rx="1.5" fill="#d97706" stroke="#fde68a" stroke-width="1"/>`,
-    `<line x1="22" y1="39" x2="22" y2="47" stroke="#451a03" stroke-width="2"/>`,
-    `<line x1="42" y1="39" x2="42" y2="47" stroke="#451a03" stroke-width="2"/>`,
-    `<polygon points="32,20 40,31 35,31 35,37 29,37 29,31 24,31" fill="#fbbf24"/>`,
+    `<rect x="5" y="53" width="54" height="10" rx="2" fill="#3b2608" stroke="#f59e0b" stroke-width="1.6"/>`,
+    `<line x1="12" y1="53" x2="18" y2="63" stroke="#f59e0b" stroke-width="2"/>`,
+    `<line x1="28" y1="53" x2="34" y2="63" stroke="#f59e0b" stroke-width="2"/>`,
+    `<line x1="44" y1="53" x2="50" y2="63" stroke="#f59e0b" stroke-width="2"/>`,
+    `<rect x="9" y="48" width="46" height="5" rx="1.2" fill="#d97706" stroke="#fde68a" stroke-width="1"/>`,
+    `<line x1="16" y1="48" x2="16" y2="53" stroke="#451a03" stroke-width="1.6"/>`,
+    `<line x1="48" y1="48" x2="48" y2="53" stroke="#451a03" stroke-width="1.6"/>`,
+    `<polygon points="32,31 39,39 34.5,39 34.5,44 29.5,44 29.5,39 25,39" fill="#fbbf24"/>`,
     `</g>`,
-    `<rect x="13" y="4" width="38" height="13" rx="3" fill="#090e16" stroke="#f59e0b" stroke-width="1" opacity="0.92"/>`,
-    `<text x="32" y="13.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.2" font-weight="800" fill="#fde68a">${escapeHtml(label)}</text>`,
+    ...pillMarkup,
   ].join("");
 }
 

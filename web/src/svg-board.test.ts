@@ -197,4 +197,59 @@ describe("svg-board", () => {
       expect(icon).toContain("</svg>");
     }
   });
+
+  it("renders slimmer push panels with upright register pills clear of 6px walls in all 4 directions", () => {
+    for (const regs of [
+      [2, 4],
+      [1, 3, 5],
+      [1, 2, 3, 4, 5],
+    ]) {
+      // Horizontal: N (y=48) and S (y=6)
+      for (const dir of ["N", "S"] as const) {
+        const svg = renderTileLegendSvg("push_panel", 64, "", dir, 0, regs);
+        // Closed housing + bumper occupies y=48..63 (15px deep)
+        expect(svg).toContain('x="5" y="53" width="54" height="10"');
+        expect(svg).toContain('x="9" y="48" width="46" height="5"');
+        const expectedY = dir === "N" ? 48 : 6;
+        expect(svg).toContain(`class="push-panel-pill" data-orient="horizontal"`);
+        expect(svg).toContain(`y="${expectedY}"`);
+        expect(svg).toContain(`height="10"`);
+        expect(svg).toContain(`>${regs.join(" ")}</text>`);
+        // Zero rotation transforms on text elements
+        expect(svg).not.toMatch(/<text[^>]*transform=/);
+        // Pill bounds stay inside [6..58]
+        const m = svg.match(/class="push-panel-pill"[^>]*x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/);
+        expect(m).not.toBeNull();
+        const [px, py, pw, ph] = m!.slice(1).map(Number);
+        expect(px).toBeGreaterThanOrEqual(6);
+        expect(px + pw).toBeLessThanOrEqual(58);
+        expect(py).toBeGreaterThanOrEqual(6);
+        expect(py + ph).toBeLessThanOrEqual(58);
+      }
+
+      // Vertical: E (x=6, text x=11) and W (x=48, text x=53)
+      for (const dir of ["E", "W"] as const) {
+        const svg = renderTileLegendSvg("push_panel", 64, "", dir, 0, regs);
+        const expectedX = dir === "E" ? 6 : 48;
+        const expectedTextX = dir === "E" ? 11 : 53;
+        expect(svg).toContain(`class="push-panel-pill" data-orient="vertical"`);
+        expect(svg).toContain(`x="${expectedX}"`);
+        expect(svg).toContain(`width="10"`);
+        expect(svg).not.toMatch(/<text[^>]*transform=/);
+        const texts = svg.match(/<text x="(\d+)"[^>]*>(\d)<\/text>/g) ?? [];
+        expect(texts.length).toBe(regs.length);
+        for (let i = 0; i < regs.length; i++) {
+          expect(texts[i]).toContain(`x="${expectedTextX}"`);
+          expect(texts[i]).toContain(`>${regs[i]}</text>`);
+        }
+        const m = svg.match(/class="push-panel-pill"[^>]*x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/);
+        expect(m).not.toBeNull();
+        const [px, py, pw, ph] = m!.slice(1).map(Number);
+        expect(px).toBeGreaterThanOrEqual(6);
+        expect(px + pw).toBeLessThanOrEqual(58);
+        expect(py).toBeGreaterThanOrEqual(6);
+        expect(py + ph).toBeLessThanOrEqual(58);
+      }
+    }
+  });
 });
