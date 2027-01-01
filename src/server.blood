@@ -606,16 +606,12 @@ priv fn handle_request(
     }
 }
 
-priv fn make_live_shared_store() -> std.sync.Shared<std.sync.Mutex<RoomStore>> needs { std.sys.Random } {
-    let initial: RoomStore = try {
-        RoomStore.new_live()?
-    } catch {
-        std.os.Errno { .. } => RoomStore.new(0x5eed_cafe_1234_5678, std.crypto.SipKey.from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]))
-    }
+priv fn make_live_shared_store() -> std.sync.Shared<std.sync.Mutex<RoomStore>> needs { std.sys.Random } fails { std.os.Errno } {
+    let initial: RoomStore = RoomStore.new_live()?
     std.sync.Shared.new_mutex<RoomStore>(move initial)
 }
 
-priv fn make_live_shared_maps() -> std.sync.Shared<std.sync.Mutex<CustomMapStore>> needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+priv fn make_live_shared_maps() -> std.sync.Shared<std.sync.Mutex<CustomMapStore>> needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { std.os.Errno } {
     let dir: str = match std.sys.Env.var("GOAT_DATA_DIR") {
         .Some(d) => {
             let t = d.trim()
@@ -624,20 +620,11 @@ priv fn make_live_shared_maps() -> std.sync.Shared<std.sync.Mutex<CustomMapStore
         .None => "data"
     }
     let path = "${dir}/custom_maps.json"
-    let key: std.crypto.SipKey = try {
-        std.crypto.SipKey.random()?
-    } catch {
-        std.os.Errno { .. } => std.crypto.SipKey.from_bytes([21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36])
-    }
-    let seed: u64 = try {
-        let raw = std.sys.Random.bytes(8)?
-        let s: u64 = 0
-        for i in 0..raw.len() {
-            s = (s << 8) | raw[i].to_u64()
-        }
-        s
-    } catch {
-        std.os.Errno { .. } => 0xc0de_cafe_5678_9abc
+    let key: std.crypto.SipKey = std.crypto.SipKey.random()?
+    let raw = std.sys.Random.bytes(8)?
+    let seed: u64 = 0
+    for i in 0..raw.len() {
+        seed = (seed << 8) | raw[i].to_u64()
     }
     let initial = CustomMapStore.load_or_new(path, seed, key)
     std.sync.Shared.new_mutex<CustomMapStore>(move initial)
@@ -653,12 +640,8 @@ priv fn make_test_shared_maps(seed: u64) -> std.sync.Shared<std.sync.Mutex<Custo
     std.sync.Shared.new_mutex<CustomMapStore>(CustomMapStore.new_memory(seed, key))
 }
 
-priv fn make_live_shared_limiter() -> std.sync.Shared<std.sync.Mutex<IpRateLimiter>> needs { std.sys.Random } {
-    let key: std.crypto.SipKey = try {
-        std.crypto.SipKey.random()?
-    } catch {
-        std.os.Errno { .. } => std.crypto.SipKey.from_bytes([41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56])
-    }
+priv fn make_live_shared_limiter() -> std.sync.Shared<std.sync.Mutex<IpRateLimiter>> needs { std.sys.Random } fails { std.os.Errno } {
+    let key: std.crypto.SipKey = std.crypto.SipKey.random()?
     std.sync.Shared.new_mutex<IpRateLimiter>(IpRateLimiter.new(MAP_SAVE_RATE_LIMIT, MAP_SAVE_WINDOW_SEC, key))
 }
 
@@ -680,12 +663,12 @@ priv fn release_shared_limiter(move s: std.sync.Shared<std.sync.Mutex<IpRateLimi
 }
 
 // Production HTTP application layer backed by OS randomness and disk-persisted custom maps.
-pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
-    let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_live_shared_store()
-    let maps: std.sync.Shared<std.sync.Mutex<CustomMapStore>> = make_live_shared_maps()
-    let limiter: std.sync.Shared<std.sync.Mutex<IpRateLimiter>> = make_live_shared_limiter()
+pub layer ArenaApp.Live: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
+    let store: std.sync.Shared<std.sync.Mutex<RoomStore>> = make_live_shared_store()?
     defer release_shared_store(move store)
+    let maps: std.sync.Shared<std.sync.Mutex<CustomMapStore>> = make_live_shared_maps()?
     defer release_shared_maps(move maps)
+    let limiter: std.sync.Shared<std.sync.Mutex<IpRateLimiter>> = make_live_shared_limiter()?
     defer release_shared_limiter(move limiter)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -764,6 +747,10 @@ pub fn main() -> u8 {
             }
             0u8
         } catch {
+            std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("GOAT server startup error: OS randomness unavailable")
+                1u8
+            }
             std.sys.IoError { .. } => {
                 std.sys.Stdio.eprintln("GOAT server I/O error")
                 1u8

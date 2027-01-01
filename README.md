@@ -82,11 +82,14 @@ GOAT source code, rules engine, and original SVG graphics are licensed under the
 # Build the TypeScript pure-SVG frontend
 cd web && npm install && npm run build
 
-# Run Blood tests and build the server binary
+# Check, lint, test, and build the Blood server binary
 cd ..
+blood check && blood lint
 blood test
 blood build -o ./goat
 
 # Start the server
 ./goat
 ```
+
+For container builds (see [`Containerfile`](Containerfile)), build a release Linux binary with `blood build --release -o ./goat-linux`.
