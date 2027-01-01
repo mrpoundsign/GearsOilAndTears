@@ -34,6 +34,10 @@ export type GamePhase = "lobby" | "programming" | "finished" | "abandoned";
 
 export type GameMode = "standard" | "stream";
 
+export type BotSkill = "rookie" | "tactician" | "master";
+
+export type BotAggression = "passive" | "balanced" | "aggressive";
+
 export type SessionRole = "player" | "display" | "spectator";
 
 export type ViewMode = "auto" | "controller" | "full";
@@ -123,6 +127,8 @@ export interface PlayerPublicView {
   discard_count: number;
   faults_count: number;
   turn_order?: number;
+  bot_skill?: BotSkill;
+  bot_aggression?: BotAggression;
 }
 
 export interface RobotSnapView {
@@ -136,6 +142,8 @@ export interface RobotSnapView {
   shutdown?: boolean;
   faults_count: number;
   turn_order?: number;
+  bot_skill?: BotSkill;
+  bot_aggression?: BotAggression;
 }
 
 export interface LaserBeamView {
@@ -302,8 +310,8 @@ export const FAULT_CARDS_INFO: readonly FaultCardInfo[] = [
   {
     kind: "short_circuit",
     name: "Short Circuit",
-    shortHint: "Compound jam, clearable 1E",
-    description: "Executes a chaotic compound maneuver (e.g. Move 2 → Turn Left, Back 3 → Turn Right). When dealt by damage, it jams into that register for the next round until purged (1E) or executed.",
+    shortHint: "8 wild faults, jams R (1E purge)",
+    description: "A class of 8 chaotic multi-step faults (e.g. Runaway Surge: Fwd 5, Stutter Step: Fwd 3 → Right → Back 1, Transmission Failure: Back 4). When dealt by damage, the exact card jams face-up into that register for the next round so you can plan around it or purge it for 1E.",
   },
   {
     kind: "reboot_fault",

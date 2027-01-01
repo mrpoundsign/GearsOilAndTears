@@ -115,7 +115,7 @@ describe("sound helpers", () => {
         },
       ],
       original_assets: [
-        { name: "Procedural SVGs", author: "GOAT (Gears, Oil And Tears)" },
+        { name: "Procedural SVGs", author: "G.O.A.T. (Gears, Oil And Tears)" },
       ],
     };
 

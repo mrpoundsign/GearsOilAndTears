@@ -345,8 +345,8 @@ test "fault_supply_counts_distinct_ids_and_shuffled" {
     let next_id: u64 = 500
     let rng = Rng.new(98765)
     let supply = build_fault_supply(mut next_id, mut rng)
-    assert(supply.len() == 42)
-    assert(next_id == 542)
+    assert(supply.len() == 45)
+    assert(next_id == 545)
 
     let glitches: u64 = 0
     let shorts: u64 = 0
@@ -359,7 +359,7 @@ test "fault_supply_counts_distinct_ids_and_shuffled" {
         let c = supply[i]
         assert(c.priority == 0)
         assert(card_is_fault(c.kind))
-        assert(c.id >= 500 && c.id < 542)
+        assert(c.id >= 500 && c.id < 545)
         assert(seen_ids.insert(c.id))
         match c.kind {
             .Glitch => {
@@ -367,10 +367,11 @@ test "fault_supply_counts_distinct_ids_and_shuffled" {
                 glitches += 1
             }
             .ShortCircuit => {
-                assert(c.variant >= 1 && c.variant <= 5)
+                assert(c.variant >= 1 && c.variant <= 8)
                 assert(seen_sc_variants.insert(c.variant))
                 let cv = card_to_view(c)
                 assert(cv.variant == c.variant)
+                assert(cv.name == short_circuit_name(c.variant))
                 assert(cv.detail == short_circuit_detail(c.variant))
                 shorts += 1
             }
@@ -386,10 +387,10 @@ test "fault_supply_counts_distinct_ids_and_shuffled" {
         }
     }
 
-    assert(seen_ids.len() == 42)
-    assert(seen_sc_variants.len() == 5)
+    assert(seen_ids.len() == 45)
+    assert(seen_sc_variants.len() == 8)
     assert(glitches == 30)
-    assert(shorts == 5)
+    assert(shorts == 8)
     assert(loops == 4)
     assert(reboots == 3)
 }

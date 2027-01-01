@@ -94,29 +94,90 @@ export function mergeRobotStates(
   });
 }
 
-function renderConveyorGlyph(dir: Dir, turn: TileTurn, express: boolean): string {
+export interface ConveyorInlets {
+  inS: boolean;
+  inW: boolean;
+  inE: boolean;
+}
+
+const DIR_INDEX: Record<Dir, number> = { N: 0, E: 1, S: 2, W: 3 };
+const DIRS_CLOCKWISE: readonly Dir[] = ["N", "E", "S", "W"];
+const DIR_VEC: Record<Dir, { dx: number; dy: number }> = {
+  N: { dx: 0, dy: -1 },
+  E: { dx: 1, dy: 0 },
+  S: { dx: 0, dy: 1 },
+  W: { dx: -1, dy: 0 },
+};
+const DIR_WALL: Record<Dir, number> = {
+  N: WALL_NORTH,
+  E: WALL_EAST,
+  S: WALL_SOUTH,
+  W: WALL_WEST,
+};
+
+function rotateDir(dir: Dir, quarterTurnsCw: number): Dir {
+  return DIRS_CLOCKWISE[(DIR_INDEX[dir] + quarterTurnsCw) % 4];
+}
+
+function oppositeDir(dir: Dir): Dir {
+  return rotateDir(dir, 2);
+}
+
+function getConveyorLocalInlets(
+  tile: TileView,
+  tileMap: ReadonlyMap<string, TileView>,
+): ConveyorInlets {
+  const checkSide = (quarterTurnsCw: number): boolean => {
+    const worldSide = rotateDir(tile.dir, quarterTurnsCw);
+    if ((tile.walls & DIR_WALL[worldSide]) !== 0) return false;
+    const { dx, dy } = DIR_VEC[worldSide];
+    const neighbor = tileMap.get(`${tile.x + dx},${tile.y + dy}`);
+    if (!neighbor) return false;
+    if (neighbor.kind !== "conveyor" && neighbor.kind !== "express_conveyor") return false;
+    const intoThis = oppositeDir(worldSide);
+    if ((neighbor.walls & DIR_WALL[intoThis]) !== 0) return false;
+    return neighbor.dir === intoThis;
+  };
+  return {
+    inE: checkSide(1),
+    inS: checkSide(2),
+    inW: checkSide(3),
+  };
+}
+
+function renderArcChevron(t: number, color: string, express: boolean, opacity = 1): string {
+  const theta = Math.PI / 2 + (Math.PI / 2) * t;
+  const cx = 64 + 32 * Math.cos(theta);
+  const cy = 32 * Math.sin(theta);
+  const tx = -Math.sin(theta);
+  const ty = Math.cos(theta);
+  const rotDeg = (Math.atan2(tx, -ty) * 180) / Math.PI;
+  const halfW = express ? 10 : 11;
+  const h = express ? 7 : 8;
+  return `<polygon points="0,${-h} ${halfW},${h} ${halfW * 0.5},${h} 0,${-h * 0.15} ${-halfW * 0.5},${h} ${-halfW},${h}" fill="${color}" opacity="${opacity}" transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${rotDeg.toFixed(1)})"/>`;
+}
+
+function renderConveyorGlyph(
+  dir: Dir,
+  turn: TileTurn,
+  express: boolean,
+  inlets: ConveyorInlets = { inS: false, inW: false, inE: false },
+): string {
   const deg = dirToDegrees(dir);
   const trackColor = express ? "#0f3a5d" : "#223044";
   const railColor = express ? "#38bdf8" : "#64748b";
   const arrowColor = express ? "#7dd3fc" : "#cbd5e1";
 
-  let inner = "";
-  if (turn === "cw" || turn === "ccw") {
-    // Exits straight up (North) in local coords:
-    // "cw" curve enters from the right (East) edge (x=64) and exits North (e.g. dir="S" enters West, exits South).
-    // "ccw" curve enters from the left (West) edge (x=0) and exits North.
-    const startX = turn === "cw" ? 64 : 0;
-    const ctrlX = turn === "cw" ? 38 : 26;
-    const entryDotX = turn === "cw" ? 51 : 13;
-    const curvePath = `M ${startX} 32 Q ${ctrlX} 32 32 10`;
-    inner = [
-      `<path d="${curvePath}" fill="none" stroke="${trackColor}" stroke-width="34" stroke-linecap="butt"/>`,
-      `<path d="${curvePath}" fill="none" stroke="${railColor}" stroke-width="3" stroke-dasharray="6 5" opacity="0.75"/>`,
-      `<polygon points="32,7 41,20 32,16 23,20" fill="${arrowColor}"/>`,
-      express ? `<polygon points="32,19 40,30 32,27 24,30" fill="${arrowColor}" opacity="0.9"/>` : "",
-      `<circle cx="${entryDotX}" cy="32" r="3" fill="${railColor}"/>`,
-    ].join("");
-  } else {
+  const openS = turn === "" || inlets.inS;
+  const openE = turn === "cw" || inlets.inE;
+  const openW = turn === "ccw" || inlets.inW;
+
+  const parts: string[] = [];
+  let shape = "straight";
+
+  if (!openE && !openW) {
+    // Pure straight {N, S}
+    shape = "straight";
     const chevrons = express
       ? [
           `<polygon points="32,8 46,24 38,24 32,17 26,24 18,24" fill="${arrowColor}"/>`,
@@ -127,15 +188,136 @@ function renderConveyorGlyph(dir: Dir, turn: TileTurn, express: boolean): string
           `<polygon points="32,12 46,29 39,29 32,21 25,29 18,29" fill="${arrowColor}"/>`,
           `<polygon points="32,33 46,50 39,50 32,42 25,50 18,50" fill="${arrowColor}" opacity="0.8"/>`,
         ].join("");
-    inner = [
+    parts.push(
       `<rect x="13" y="0" width="38" height="64" fill="${trackColor}"/>`,
       `<line x1="13" y1="0" x2="13" y2="64" stroke="${railColor}" stroke-width="2"/>`,
       `<line x1="51" y1="0" x2="51" y2="64" stroke="${railColor}" stroke-width="2"/>`,
       chevrons,
-    ].join("");
+    );
+  } else if (!openS && openE && !openW) {
+    // Pure quarter-circle CW curve {N, E} — flush [13..51] on both borders
+    shape = "curve-cw";
+    const chevrons = express
+      ? [
+          renderArcChevron(0.76, arrowColor, true, 1),
+          renderArcChevron(0.49, arrowColor, true, 0.92),
+          renderArcChevron(0.22, arrowColor, true, 0.78),
+        ].join("")
+      : [
+          renderArcChevron(0.68, arrowColor, false, 1),
+          renderArcChevron(0.32, arrowColor, false, 0.85),
+        ].join("");
+    parts.push(
+      `<path d="M 13 0 H 51 A 13 13 0 0 0 64 13 V 51 A 51 51 0 0 1 13 0 Z" fill="${trackColor}"/>`,
+      `<path d="M 64 32 A 32 32 0 0 1 32 0" fill="none" stroke="${railColor}" stroke-width="2" stroke-dasharray="5 5" opacity="0.45"/>`,
+      `<path d="M 51 0 A 13 13 0 0 0 64 13" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      `<path d="M 64 51 A 51 51 0 0 1 13 0" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      chevrons,
+    );
+  } else if (!openS && !openE && openW) {
+    // Pure quarter-circle CCW curve {N, W} — flush [13..51] on both borders
+    shape = "curve-ccw";
+    const chevrons = express
+      ? [
+          renderArcChevron(0.76, arrowColor, true, 1),
+          renderArcChevron(0.49, arrowColor, true, 0.92),
+          renderArcChevron(0.22, arrowColor, true, 0.78),
+        ].join("")
+      : [
+          renderArcChevron(0.68, arrowColor, false, 1),
+          renderArcChevron(0.32, arrowColor, false, 0.85),
+        ].join("");
+    parts.push(
+      `<path d="M 13 0 H 51 A 51 51 0 0 1 0 51 V 13 A 13 13 0 0 0 13 0 Z" fill="${trackColor}"/>`,
+      `<path d="M 0 32 A 32 32 0 0 0 32 0" fill="none" stroke="${railColor}" stroke-width="2" stroke-dasharray="5 5" opacity="0.45"/>`,
+      `<path d="M 0 13 A 13 13 0 0 0 13 0" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      `<path d="M 51 0 A 51 51 0 0 1 0 51" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      `<g transform="translate(64 0) scale(-1 1)">${chevrons}</g>`,
+    );
+  } else {
+    // Multi-inlet merged junction — flush [13..51] with r=13 fillet rails on every open edge
+    if (openS && openE && !openW) {
+      shape = "merge-nse";
+      parts.push(
+        `<path d="M 13 0 H 51 A 13 13 0 0 0 64 13 V 51 A 13 13 0 0 0 51 64 H 13 Z" fill="${trackColor}"/>`,
+        `<path d="M 13 0 V 64" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 51 0 A 13 13 0 0 0 64 13" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 64 51 A 13 13 0 0 0 51 64" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      );
+    } else if (openS && !openE && openW) {
+      shape = "merge-nsw";
+      parts.push(
+        `<path d="M 13 0 H 51 V 64 H 13 A 13 13 0 0 0 0 51 V 13 A 13 13 0 0 0 13 0 Z" fill="${trackColor}"/>`,
+        `<path d="M 51 0 V 64" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 0 13 A 13 13 0 0 0 13 0" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 13 64 A 13 13 0 0 0 0 51" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      );
+    } else if (!openS && openE && openW) {
+      shape = "merge-nwe";
+      parts.push(
+        `<path d="M 13 0 H 51 A 13 13 0 0 0 64 13 V 51 H 0 V 13 A 13 13 0 0 0 13 0 Z" fill="${trackColor}"/>`,
+        `<path d="M 0 51 H 64" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 0 13 A 13 13 0 0 0 13 0" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 51 0 A 13 13 0 0 0 64 13" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      );
+    } else {
+      shape = "merge-nswe";
+      parts.push(
+        `<path d="M 13 0 H 51 A 13 13 0 0 0 64 13 V 51 A 13 13 0 0 0 51 64 H 13 A 13 13 0 0 0 0 51 V 13 A 13 13 0 0 0 13 0 Z" fill="${trackColor}"/>`,
+        `<path d="M 0 13 A 13 13 0 0 0 13 0" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 51 0 A 13 13 0 0 0 64 13" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 64 51 A 13 13 0 0 0 51 64" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+        `<path d="M 13 64 A 13 13 0 0 0 0 51" fill="none" stroke="${railColor}" stroke-width="2"/>`,
+      );
+    }
+
+    // Flow guides: keep curved branch unmistakable on turn tiles, plus straight/side inlet chevrons
+    if (turn === "cw") {
+      parts.push(
+        `<path d="M 64 32 A 32 32 0 0 1 32 0" fill="none" stroke="${railColor}" stroke-width="2" stroke-dasharray="5 5" opacity="0.45"/>`,
+        renderArcChevron(0.74, arrowColor, express, 1),
+        renderArcChevron(0.32, arrowColor, express, 0.85),
+      );
+      if (inlets.inS) {
+        parts.push(`<polygon points="32,42 41,53 36,53 32,48 28,53 23,53" fill="${arrowColor}" opacity="0.72"/>`);
+      }
+      if (inlets.inW) {
+        parts.push(`<polygon points="20,32 9,23 9,28 14,32 9,36 9,41" fill="${arrowColor}" opacity="0.72"/>`);
+      }
+    } else if (turn === "ccw") {
+      parts.push(
+        `<path d="M 0 32 A 32 32 0 0 0 32 0" fill="none" stroke="${railColor}" stroke-width="2" stroke-dasharray="5 5" opacity="0.45"/>`,
+        `<g transform="translate(64 0) scale(-1 1)">${renderArcChevron(0.74, arrowColor, express, 1)}${renderArcChevron(0.32, arrowColor, express, 0.85)}</g>`,
+      );
+      if (inlets.inS) {
+        parts.push(`<polygon points="32,42 41,53 36,53 32,48 28,53 23,53" fill="${arrowColor}" opacity="0.72"/>`);
+      }
+      if (inlets.inE) {
+        parts.push(`<polygon points="44,32 55,23 55,28 50,32 55,36 55,41" fill="${arrowColor}" opacity="0.72"/>`);
+      }
+    } else {
+      // Straight belt receiving side merge(s)
+      const mainChevrons = express
+        ? [
+            `<polygon points="32,8 46,24 38,24 32,17 26,24 18,24" fill="${arrowColor}"/>`,
+            `<polygon points="32,26 46,42 38,42 32,35 26,42 18,42" fill="${arrowColor}"/>`,
+            `<polygon points="32,44 46,56 38,56 32,51 26,56 18,56" fill="${arrowColor}" opacity="0.75"/>`,
+          ].join("")
+        : [
+            `<polygon points="32,12 46,29 39,29 32,21 25,29 18,29" fill="${arrowColor}"/>`,
+            `<polygon points="32,33 46,50 39,50 32,42 25,50 18,50" fill="${arrowColor}" opacity="0.8"/>`,
+          ].join("");
+      parts.push(mainChevrons);
+      if (inlets.inE) {
+        parts.push(`<polygon points="47,32 57,24 57,28.5 52,32 57,35.5 57,40" fill="${arrowColor}" opacity="0.68"/>`);
+      }
+      if (inlets.inW) {
+        parts.push(`<polygon points="17,32 7,24 7,28.5 12,32 7,35.5 7,40" fill="${arrowColor}" opacity="0.68"/>`);
+      }
+    }
   }
 
-  return `<g transform="rotate(${deg} 32 32)">${inner}</g>`;
+  return `<g data-belt-shape="${shape}" transform="rotate(${deg} 32 32)">${parts.join("")}</g>`;
 }
 
 function renderGearGlyph(clockwise: boolean): string {
@@ -225,7 +407,10 @@ function renderFloorBase(): string {
   ].join("");
 }
 
-function renderTileBody(tile: TileView): string {
+function renderTileBody(
+  tile: TileView,
+  tileMap?: ReadonlyMap<string, TileView>,
+): string {
   switch (tile.kind) {
     case "floor":
       return renderFloorBase();
@@ -240,10 +425,14 @@ function renderTileBody(tile: TileView): string {
         `<line x1="22" y1="22" x2="42" y2="42" stroke="#475569" stroke-width="2" stroke-linecap="round"/>`,
         `<line x1="42" y1="22" x2="22" y2="42" stroke="#475569" stroke-width="2" stroke-linecap="round"/>`,
       ].join("");
-    case "conveyor":
-      return renderFloorBase() + renderConveyorGlyph(tile.dir, tile.turn, false);
-    case "express_conveyor":
-      return renderFloorBase() + renderConveyorGlyph(tile.dir, tile.turn, true);
+    case "conveyor": {
+      const inlets = tileMap ? getConveyorLocalInlets(tile, tileMap) : undefined;
+      return renderFloorBase() + renderConveyorGlyph(tile.dir, tile.turn, false, inlets);
+    }
+    case "express_conveyor": {
+      const inlets = tileMap ? getConveyorLocalInlets(tile, tileMap) : undefined;
+      return renderFloorBase() + renderConveyorGlyph(tile.dir, tile.turn, true, inlets);
+    }
     case "gear_cw":
       return renderFloorBase() + renderGearGlyph(true);
     case "gear_ccw":
@@ -499,11 +688,16 @@ export function renderBoardStaticLayers(board: BoardView, showCoords: boolean): 
   const viewW = gridW + pad * 2;
   const viewH = gridH + pad * 2;
 
+  const tileMap = new Map<string, TileView>();
+  for (const t of board.tiles) {
+    tileMap.set(`${t.x},${t.y}`, t);
+  }
+
   const tilesMarkup = board.tiles
     .map((tile) => {
       const tx = pad + tile.x * TILE_SIZE;
       const ty = pad + tile.y * TILE_SIZE;
-      return `<g transform="translate(${tx} ${ty})">${renderTileBody(tile)}${renderTileWalls(tile.walls)}</g>`;
+      return `<g transform="translate(${tx} ${ty})">${renderTileBody(tile, tileMap)}${renderTileWalls(tile.walls)}</g>`;
     })
     .join("");
 

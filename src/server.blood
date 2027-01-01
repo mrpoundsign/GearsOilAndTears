@@ -29,6 +29,7 @@ priv const ROUTE_API_CUSTOM_MAPS_CREATE: u32 = 26
 priv const ROUTE_API_CUSTOM_MAP_GET: u32 = 27
 priv const ROUTE_API_CUSTOM_MAP_VOTE: u32 = 28
 priv const ROUTE_API_SHUTDOWN: u32 = 29
+priv const ROUTE_API_BOARD_GET: u32 = 30
 
 priv fn json_error(status: u16, msg: str) -> http.Response {
     http.Response.json(status, ErrorResponseView { error: msg.clone() })
@@ -160,6 +161,7 @@ priv fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } 
     b.add(.Get, "/THIRD_PARTY_LICENSES.md", ROUTE_STATIC_LICENSES)?
     b.add(.Get, "/api/health", ROUTE_API_HEALTH)?
     b.add(.Get, "/api/boards", ROUTE_API_BOARDS)?
+    b.add(.Get, "/api/boards/{id}", ROUTE_API_BOARD_GET)?
     b.add(.Post, "/api/games", ROUTE_API_CREATE)?
     b.add(.Post, "/api/games/{code}/join", ROUTE_API_JOIN)?
     b.add(.Get, "/api/games/{code}/state", ROUTE_API_STATE)?
@@ -256,6 +258,15 @@ priv fn handle_request(
 
         ROUTE_API_HEALTH => http.Response.json(200, HealthResponseView { ok: true })
         ROUTE_API_BOARDS => http.Response.json(200, BoardsResponseView { boards: list_board_summaries() })
+        ROUTE_API_BOARD_GET => {
+            let .Some(id) = req.param(0) else {
+                return json_error(400, "missing board id")
+            }
+            match get_board(id.trim()) {
+                .Some(board) => http.Response.json(200, board_to_view(board))
+                .None => json_error(404, "board not found")
+            }
+        }
 
         ROUTE_API_CREATE => {
             match decode_req_json<CreateGameReq>(req) {
@@ -362,7 +373,11 @@ priv fn handle_request(
                 .Err(resp) => resp
                 .Ok(dto) => {
                     let res = std.sync.Shared.with_mutex(store, { mut st =>
-                        manage_bots(mut st, code, dto.token, dto.action)
+                        if dto.player_id == 0 && dto.skill.trim().is_empty() && dto.aggression.trim().is_empty() {
+                            manage_bots(mut st, code, dto.token, dto.action)
+                        } else {
+                            manage_bots_with_config(mut st, code, dto.token, dto.action, dto.player_id, dto.skill, dto.aggression)
+                        }
                     })
                     match res {
                         .Ok(view) => http.Response.json(200, view)
@@ -736,27 +751,27 @@ pub fn main() -> u8 {
                 if loopback {
                     let listener = http.listen(port)?
                     defer { std.sys.Net.close(move listener) ?? () }
-                    std.sys.Stdio.write_out("GOAT (Gears, Oil And Tears) listening on http://127.0.0.1:${port}\n")?
+                    std.sys.Stdio.write_out("G.O.A.T. (Gears, Oil And Tears) listening on http://127.0.0.1:${port}\n")?
                     http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
                 } else {
                     let listener = http.listen_on(http.ANY_ADDR, port)?
                     defer { std.sys.Net.close(move listener) ?? () }
-                    std.sys.Stdio.write_out("GOAT (Gears, Oil And Tears) listening on http://localhost:${port}\n")?
+                    std.sys.Stdio.write_out("G.O.A.T. (Gears, Oil And Tears) listening on http://localhost:${port}\n")?
                     http.serve_on_signals(listener, signals, http.ServeOptions { addr: http.ANY_ADDR }, { _ => .Continue })?
                 }
             }
             0u8
         } catch {
             std.os.Errno { .. } => {
-                std.sys.Stdio.eprintln("GOAT server startup error: OS randomness unavailable")
+                std.sys.Stdio.eprintln("G.O.A.T. server startup error: OS randomness unavailable")
                 1u8
             }
             std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("GOAT server I/O error")
+                std.sys.Stdio.eprintln("G.O.A.T. server I/O error")
                 1u8
             }
             _ => {
-                std.sys.Stdio.eprintln("GOAT route conflict error")
+                std.sys.Stdio.eprintln("G.O.A.T. route conflict error")
                 1u8
             }
         }

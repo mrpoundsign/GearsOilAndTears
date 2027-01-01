@@ -138,11 +138,18 @@ describe("svg-board", () => {
     expect(svg).toContain('class="layer-robots"');
     expect(svg).toContain('class="layer-labels"');
     expect(svg).toContain('aria-label="Test Foundry factory arena (4 by 3)"');
-    // Curved conveyor orientation: cw enters from x=64 (ctrl=38, dot=51); ccw enters from x=0 (ctrl=26, dot=13)
-    expect(svg).toContain("M 64 32 Q 38 32 32 10");
-    expect(svg).toContain('cx="51" cy="32"');
-    expect(svg).toContain("M 0 32 Q 26 32 32 10");
-    expect(svg).toContain('cx="13" cy="32"');
+    // Flush quarter-circle curved conveyor geometry (cw enters E, exits N; ccw enters W, exits N)
+    expect(svg).toContain('data-belt-shape="curve-cw"');
+    expect(svg).toContain("M 13 0 H 51 A 13 13 0 0 0 64 13 V 51 A 51 51 0 0 1 13 0 Z");
+    expect(svg).toContain("M 51 0 A 13 13 0 0 0 64 13");
+    expect(svg).toContain("M 64 51 A 51 51 0 0 1 13 0");
+    // In makeSampleBoard, (2,0) dir=E feeds into (3,0) dir=S turn=ccw -> merges as merge-nwe!
+    expect(svg).toContain('data-belt-shape="merge-nwe"');
+    const standaloneCcw = renderTileLegendSvg("express_conveyor", 64, "ccw", "S");
+    expect(standaloneCcw).toContain('data-belt-shape="curve-ccw"');
+    expect(standaloneCcw).toContain("M 13 0 H 51 A 51 51 0 0 1 0 51 V 13 A 13 13 0 0 0 13 0 Z");
+    expect(standaloneCcw).toContain("M 0 13 A 13 13 0 0 0 13 0");
+    expect(standaloneCcw).toContain("M 51 0 A 51 51 0 0 1 0 51");
     // Gears: twin symmetric CW arrows and mirrored CCW arrows
     expect(svg).toContain('class="gear-arrows"');
     expect(svg).toContain('transform="translate(64 0) scale(-1 1)"');
@@ -251,5 +258,56 @@ describe("svg-board", () => {
         expect(py + ph).toBeLessThanOrEqual(58);
       }
     }
+  });
+
+  it("renders merging T-junctions when conveyors feed non-curve inputs and respects walls", () => {
+    // Matches the screenshot: straight E belt (0,0) + straight N belt (1,1) feeding into curved dir=E turn=cw (1,0)
+    const mergeBoard: BoardView = {
+      id: "merge_test",
+      name: "Merge Test",
+      difficulty: "Custom",
+      width: 3,
+      height: 2,
+      checkpoint_count: 0,
+      description: "",
+      lasers: [],
+      tiles: [
+        { x: 0, y: 0, kind: "express_conveyor", dir: "E", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 1, y: 0, kind: "express_conveyor", dir: "E", turn: "cw", walls: 0, registers: [], param: 0 },
+        { x: 2, y: 0, kind: "express_conveyor", dir: "E", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 0, y: 1, kind: "floor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 1, y: 1, kind: "express_conveyor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 2, y: 1, kind: "floor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+      ],
+    };
+    const svg = renderBoardSvg({ board: mergeBoard, players: [], showCoords: false });
+    expect(svg).toContain('data-belt-shape="merge-nse"');
+    expect(svg).toContain("M 13 0 H 51 A 13 13 0 0 0 64 13 V 51 A 13 13 0 0 0 51 64 H 13 Z");
+
+    // Wall between (0,0) and (1,0) blocks the straight-in merge -> stays pure curve-cw
+    const walledBoard: BoardView = {
+      ...mergeBoard,
+      tiles: mergeBoard.tiles.map((t) =>
+        t.x === 1 && t.y === 0 ? { ...t, walls: WALL_WEST } : t,
+      ),
+    };
+    const walledSvg = renderBoardSvg({ board: walledBoard, players: [], showCoords: false });
+    expect(walledSvg).toContain('data-belt-shape="curve-cw"');
+    expect(walledSvg).not.toContain('data-belt-shape="merge-nse"');
+
+    // Straight belt receiving side merge from East (in local coords) renders merge-nse
+    const sideMergeBoard: BoardView = {
+      ...mergeBoard,
+      tiles: [
+        { x: 0, y: 0, kind: "floor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 1, y: 0, kind: "conveyor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 2, y: 0, kind: "conveyor", dir: "W", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 0, y: 1, kind: "floor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 1, y: 1, kind: "floor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+        { x: 2, y: 1, kind: "floor", dir: "N", turn: "", walls: 0, registers: [], param: 0 },
+      ],
+    };
+    const sideSvg = renderBoardSvg({ board: sideMergeBoard, players: [], showCoords: false });
+    expect(sideSvg).toContain('data-belt-shape="merge-nse"');
   });
 });

@@ -134,19 +134,42 @@ pub fn card_is_fault(k: CardKind) -> bool {
     }
 }
 
+pub fn short_circuit_name(variant: u64) -> str {
+    match variant {
+        1 => "Runaway Surge"
+        2 => "Stutter Step"
+        3 => "Transmission Failure"
+        4 => "Wild Swerve"
+        5 => "Spinout"
+        6 => "Overrev"
+        7 => "Gyro Lock"
+        8 => "Reverse Jolt"
+        _ => "Runaway Surge"
+    }
+}
+
 pub fn short_circuit_detail(variant: u64) -> str {
     match variant {
-        1 => "Move 2 → Turn Left"
-        2 => "Back 3 → Turn Right"
-        3 => "Turn Left → Move 2"
-        4 => "Turn Right → Move 2"
-        5 => "U-Turn → Move 2"
-        _ => "Move 2 → Turn Left"
+        1 => "Fwd 5"
+        2 => "Fwd 3 → Right → Back 1"
+        3 => "Back 4"
+        4 => "Left → Fwd 3 → Right"
+        5 => "Right → Back 2 → U-Turn"
+        6 => "Fwd 4 → Left"
+        7 => "U-Turn → Fwd 3 → Right"
+        8 => "Back 2 → Left → Fwd 2"
+        _ => "Fwd 5"
     }
 }
 
 pub fn card_to_view(c: Card) -> CardView {
-    let detail = if c.kind is .ShortCircuit {
+    let is_sc = c.kind is .ShortCircuit
+    let name = if is_sc && c.variant >= 1 {
+        short_circuit_name(c.variant)
+    } else {
+        card_name(c.kind)
+    }
+    let detail = if is_sc {
         short_circuit_detail(c.variant)
     } else {
         ""
@@ -154,7 +177,7 @@ pub fn card_to_view(c: Card) -> CardView {
     CardView {
         id: c.id
         kind: card_kind_to_str(c.kind)
-        name: card_name(c.kind)
+        name: name
         priority: c.priority
         is_fault: card_is_fault(c.kind)
         variant: c.variant
@@ -313,15 +336,15 @@ pub fn build_starter_deck(mut next_id: u64) -> Vec<Card> {
     deck
 }
 
-// Build the shared 42-card mixed Fault supply deck:
-// 30 Glitch, 5 Short Circuit, 4 Feedback Loop, 3 Reboot Fault.
+// Build the shared 45-card mixed Fault supply deck:
+// 30 Glitch, 8 Short Circuit, 4 Feedback Loop, 3 Reboot Fault.
 pub fn build_fault_supply(mut next_id: u64, mut rng: Rng) -> Vec<Card> {
-    let deck: Vec<Card> = Vec.with_capacity(42)
+    let deck: Vec<Card> = Vec.with_capacity(45)
     for _ in 0..30 {
         deck.push(Card { id: next_id, kind: .Glitch, priority: 0 })
         next_id += 1
     }
-    for v in 1..=5 {
+    for v in 1..=8 {
         deck.push(Card { id: next_id, kind: .ShortCircuit, priority: 0, variant: v })
         next_id += 1
     }

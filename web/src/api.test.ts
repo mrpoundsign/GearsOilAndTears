@@ -173,4 +173,36 @@ describe("ArenaApiClient", () => {
       voter_id: "voter_1",
     });
   });
+
+  it("supports getBoard and manageBots configure/remove with tunables", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ id: "assembly_line", name: "Assembly Line" }))
+      .mockResolvedValueOnce(jsonResponse({ version: 2 }))
+      .mockResolvedValueOnce(jsonResponse({ version: 3 }));
+    const api = new ArenaApiClient({ fetchImpl });
+
+    await api.getBoard("assembly_line");
+    await api.manageBots("k7m4p", "tok_host", "configure", {
+      playerId: 4,
+      skill: "master",
+      aggression: "aggressive",
+    });
+    await api.manageBots("k7m4p", "tok_host", "remove", { playerId: 4 });
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe("/api/boards/assembly_line");
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe("/api/games/K7M4P/bots");
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+      token: "tok_host",
+      action: "configure",
+      player_id: 4,
+      skill: "master",
+      aggression: "aggressive",
+    });
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]?.[1]?.body))).toEqual({
+      token: "tok_host",
+      action: "remove",
+      player_id: 4,
+    });
+  });
 });

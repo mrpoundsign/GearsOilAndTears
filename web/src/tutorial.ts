@@ -311,7 +311,7 @@ export const TUTORIAL_SLIDES: readonly TutorialSlide[] = [
     diagramSvg: renderFaultsDiagramSvg(),
     bullets: [
       "Glitch swaps out on reveal for the top card of your deck — expect surprises!",
-      "Short Circuit runs a compound maneuver (e.g. Move 2 → Turn Left) and jams that register next round when dealt by damage.",
+      "Short Circuit is a class of 8 wild faults (like Runaway Surge: Fwd 5 or Stutter Step: Fwd 3 → Right → Back 1) that jam face-up in that register so you can plan around them.",
       "Reboot Fault triggers an immediate Reboot: clear remaining registers, warp to the Reboot Pad, and draw 2 Faults.",
       "Feedback Loop arcs +1 Glitch to every active robot within a 3-tile diamond and executes your top card.",
     ],

@@ -37,7 +37,7 @@ Format: **Ogg Vorbis** (`.ogg`, MIME type `audio/ogg`), 15 cues, **158.1 KB** to
 
 ## Original Project Assets
 
-All original GOAT source code, rules engine, and procedural SVG graphics are licensed under the **Apache License, Version 2.0** ([`LICENSE`](LICENSE)).
+All original G.O.A.T. source code, rules engine, and procedural SVG graphics are licensed under the **Apache License, Version 2.0** ([`LICENSE`](LICENSE)).
 
-- **Arena, Robot, Card & QR SVGs** — *GOAT (Gears, Oil And Tears)* (procedural geometric vector graphics, zero external images; Apache-2.0).
-- **Round Order & Rules Engine** — *GOAT (Gears, Oil And Tears)* (written in Blood and TypeScript; Apache-2.0).
+- **Arena, Robot, Card & QR SVGs** — *G.O.A.T. (Gears, Oil And Tears)* (procedural geometric vector graphics, zero external images; Apache-2.0).
+- **Round Order & Rules Engine** — *G.O.A.T. (Gears, Oil And Tears)* (written in Blood and TypeScript; Apache-2.0).
