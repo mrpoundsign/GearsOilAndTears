@@ -363,13 +363,13 @@ test "all 4 renamed fault cards" {
     assert(r1.players[0].robot.x == 3 && r1.players[0].robot.y == 6)
     assert(r1.players[0].faults_count == 0) // Glitch returned to supply!
 
-    // 2. Short Circuit: compound move (default variant 1: Move 2 -> Turn Left), return to supply.
+    // 2. Short Circuit: wild fault (variant 1: Runaway Surge — Fwd 5), return to supply.
     let p2 = make_test_player(1, "Shocker", 3, 8, .N)
     p2.locked_program = [Card { id: 2, kind: .ShortCircuit, priority: 0, variant: 1 }]
     let r2 = make_test_room("assembly_line", [p2])
     execute_round(mut r2)
-    assert(r2.players[0].robot.x == 3 && r2.players[0].robot.y == 6)
-    assert(r2.players[0].robot.dir is .W)
+    assert(r2.players[0].robot.x == 3 && r2.players[0].robot.y == 3)
+    assert(r2.players[0].robot.dir is .N)
     assert(r2.players[0].faults_count == 0) // ShortCircuit returned to supply!
     // Check last_locked_program was saved before cleanup.
     assert(r2.players[0].last_locked_program.len() == 1)
@@ -749,7 +749,7 @@ test "sabotage energy actions enforce mode, target, and energy costs" {
     assert(room.players[0].robot.energy == 5)
     assert(room.players[1].jammed_registers.len() == 1)
     assert(room.players[1].jammed_registers[0].card.kind is .ShortCircuit)
-    assert(room.last_notice.contains("Attacker sabotaged Opponent with Short Circuit (jammed R"))
+    assert(room.last_notice.contains("Attacker sabotaged Opponent with Short Circuit — "))
 
     // Feedback Loop (2E).
     let s2 = spend_energy_action(mut room, 1, "sabotage_feedback_loop", 0, 2)
@@ -778,46 +778,79 @@ test "sabotage energy actions enforce mode, target, and energy costs" {
     assert(room.players[1].jammed_registers.len() == 1)
 }
 
-test "all 5 short circuit compound move variants" {
-    // Variant 1: Move 2 -> Turn Left: (3, 8) N -> (3, 6) W (avoids GearCw at (4, 6)).
-    let p1 = make_test_player(1, "V1", 3, 8, .N)
+test "all 8 short circuit compound move variants" {
+    // Variant 1 (Runaway Surge): Fwd 5: (1, 9) N -> (1, 4) N -> EnergyPad (stays (1, 4) N).
+    let p1 = make_test_player(1, "V1", 1, 9, .N)
     p1.locked_program = [Card { id: 1, kind: .ShortCircuit, priority: 0, variant: 1 }]
     let r1 = make_test_room("assembly_line", [p1])
     execute_round(mut r1)
-    assert(r1.players[0].robot.x == 3 && r1.players[0].robot.y == 6)
-    assert(r1.players[0].robot.dir is .W)
+    assert(r1.players[0].robot.x == 1 && r1.players[0].robot.y == 4)
+    assert(r1.players[0].robot.dir is .N)
+    assert(short_circuit_name(1) == "Runaway Surge")
 
-    // Variant 2: Back 3 -> Turn Right: (4, 5) N -> (4, 8) E.
-    let p2 = make_test_player(1, "V2", 4, 5, .N)
+    // Variant 2 (Stutter Step): Fwd 3 -> Right -> Back 1: (6, 8) N -> (6, 5) N -> E -> (5, 5) E.
+    let p2 = make_test_player(1, "V2", 6, 8, .N)
     p2.locked_program = [Card { id: 2, kind: .ShortCircuit, priority: 0, variant: 2 }]
     let r2 = make_test_room("assembly_line", [p2])
     execute_round(mut r2)
-    assert(r2.players[0].robot.x == 4 && r2.players[0].robot.y == 8)
+    assert(r2.players[0].robot.x == 5 && r2.players[0].robot.y == 5)
     assert(r2.players[0].robot.dir is .E)
+    assert(short_circuit_name(2) == "Stutter Step")
 
-    // Variant 3: Turn Left -> Move 2: (5, 7) N -> face W -> (3, 7) W.
-    let p3 = make_test_player(1, "V3", 5, 7, .N)
+    // Variant 3 (Transmission Failure): Back 4: (6, 4) N -> wait, (6, 4) has ExpressConveyor E.
+    // Use (6, 3) N -> (6, 7) N (no conveyor/gear at (6, 7)).
+    let p3 = make_test_player(1, "V3", 6, 3, .N)
     p3.locked_program = [Card { id: 3, kind: .ShortCircuit, priority: 0, variant: 3 }]
     let r3 = make_test_room("assembly_line", [p3])
     execute_round(mut r3)
-    assert(r3.players[0].robot.x == 3 && r3.players[0].robot.y == 7)
-    assert(r3.players[0].robot.dir is .W)
+    assert(r3.players[0].robot.x == 6 && r3.players[0].robot.y == 7)
+    assert(r3.players[0].robot.dir is .N)
+    assert(short_circuit_name(3) == "Transmission Failure")
 
-    // Variant 4: Turn Right -> Move 2: (3, 7) N -> face E -> (5, 7) E.
-    let p4 = make_test_player(1, "V4", 3, 7, .N)
+    // Variant 4 (Wild Swerve): Left -> Fwd 3 -> Right: (6, 8) N -> W -> (3, 8) W -> N.
+    let p4 = make_test_player(1, "V4", 6, 8, .N)
     p4.locked_program = [Card { id: 4, kind: .ShortCircuit, priority: 0, variant: 4 }]
     let r4 = make_test_room("assembly_line", [p4])
     execute_round(mut r4)
-    assert(r4.players[0].robot.x == 5 && r4.players[0].robot.y == 7)
-    assert(r4.players[0].robot.dir is .E)
+    assert(r4.players[0].robot.x == 3 && r4.players[0].robot.y == 8)
+    assert(r4.players[0].robot.dir is .N)
+    assert(short_circuit_name(4) == "Wild Swerve")
 
-    // Variant 5: U-Turn -> Move 2: (3, 6) N -> face S -> (3, 8) S.
-    let p5 = make_test_player(1, "V5", 3, 6, .N)
+    // Variant 5 (Spinout): Right -> Back 2 -> U-Turn: (5, 7) N -> E -> (3, 7) E -> W.
+    let p5 = make_test_player(1, "V5", 5, 7, .N)
     p5.locked_program = [Card { id: 5, kind: .ShortCircuit, priority: 0, variant: 5 }]
     let r5 = make_test_room("assembly_line", [p5])
     execute_round(mut r5)
-    assert(r5.players[0].robot.x == 3 && r5.players[0].robot.y == 8)
-    assert(r5.players[0].robot.dir is .S)
+    assert(r5.players[0].robot.x == 3 && r5.players[0].robot.y == 7)
+    assert(r5.players[0].robot.dir is .W)
+    assert(short_circuit_name(5) == "Spinout")
+
+    // Variant 6 (Overrev): Fwd 4 -> Left: (8, 9) N -> (8, 5) N -> W.
+    let p6 = make_test_player(1, "V6", 8, 9, .N)
+    p6.locked_program = [Card { id: 6, kind: .ShortCircuit, priority: 0, variant: 6 }]
+    let r6 = make_test_room("assembly_line", [p6])
+    execute_round(mut r6)
+    assert(r6.players[0].robot.x == 8 && r6.players[0].robot.y == 5)
+    assert(r6.players[0].robot.dir is .W)
+    assert(short_circuit_name(6) == "Overrev")
+
+    // Variant 7 (Gyro Lock): U-Turn -> Fwd 3 -> Right: (3, 5) N -> S -> (3, 8) S -> W.
+    let p7 = make_test_player(1, "V7", 3, 5, .N)
+    p7.locked_program = [Card { id: 7, kind: .ShortCircuit, priority: 0, variant: 7 }]
+    let r7 = make_test_room("assembly_line", [p7])
+    execute_round(mut r7)
+    assert(r7.players[0].robot.x == 3 && r7.players[0].robot.y == 8)
+    assert(r7.players[0].robot.dir is .W)
+    assert(short_circuit_name(7) == "Gyro Lock")
+
+    // Variant 8 (Reverse Jolt): Back 2 -> Left -> Fwd 2: (6, 7) N -> (6, 9) N -> W -> (4, 9) W.
+    let p8 = make_test_player(1, "V8", 6, 7, .N)
+    p8.locked_program = [Card { id: 8, kind: .ShortCircuit, priority: 0, variant: 8 }]
+    let r8 = make_test_room("assembly_line", [p8])
+    execute_round(mut r8)
+    assert(r8.players[0].robot.x == 4 && r8.players[0].robot.y == 9)
+    assert(r8.players[0].robot.dir is .W)
+    assert(short_circuit_name(8) == "Reverse Jolt")
 }
 
 test "laser damage in register 3 jams short circuit across cleanup and purge clears it" {
@@ -1052,4 +1085,221 @@ test "wall collision emits hits wall or blocked narration without firing on pit 
     for i in 0..r2.last_round_events.len() {
         assert(!r2.last_round_events[i].message.contains("hits wall"))
     }
+}
+
+priv fn make_bot_test_board(width: u64, height: u64) -> Board {
+    let tiles: Vec<Tile> = []
+    for y in 0..height {
+        for x in 0..width {
+            tiles.push(Tile {
+                x: x
+                y: y
+                kind: .Floor
+                dir: .N
+                turn: ""
+                walls: 0
+                registers: []
+                param: 0
+            })
+        }
+    }
+    Board {
+        id: "bot_test"
+        name: "Bot Test"
+        difficulty: "Custom"
+        width: width
+        height: height
+        checkpoint_count: 1
+        description: "Bot AI test board."
+        tiles: tiles
+        lasers: []
+    }
+}
+
+test "bot AI plans multi-register Turn+Move combos instead of stalling on PowerUp" {
+    let b = make_bot_test_board(8, 8)
+    // CP1 is 3 tiles East of bot; bot starts facing North.
+    b.tiles[4 * 8 + 5] = Tile { x: 5, y: 4, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+
+    let bot = make_test_player(1, "TactBot", 2, 4, .N)
+    bot.is_bot = true
+    bot.bot_skill = "tactician"
+    bot.hand = [
+        make_card(1, .PowerUp),
+        make_card(2, .PowerUp),
+        make_card(3, .PowerUp),
+        make_card(4, .PowerUp),
+        make_card(5, .PowerUp),
+        make_card(6, .TurnRight),
+        make_card(7, .Move3),
+    ]
+    let room = make_test_room("bot_test", [bot])
+    room.custom_board = .Some(b)
+
+    let picks = choose_bot_program(room, 1)
+    assert(picks.len() == 5)
+    assert(vec_contains_u64(picks, 6)) // Must TurnRight
+    assert(vec_contains_u64(picks, 7)) // And Move3 to hit CP1!
+}
+
+test "bot AI simulates conveyors, pits, and board lasers" {
+    // 1. Express conveyor at (3, 3) leads North straight into a Pit at (3, 2).
+    // Checkpoint is at (4, 3). Bot starts at (2, 3) facing East.
+    let b1 = make_bot_test_board(8, 8)
+    b1.tiles[2 * 8 + 3] = Tile { x: 3, y: 2, kind: .Pit, dir: .N, turn: "", walls: 0, registers: [], param: 0 }
+    b1.tiles[3 * 8 + 3] = Tile { x: 3, y: 3, kind: .ExpressConveyor, dir: .N, turn: "", walls: 0, registers: [], param: 0 }
+    b1.tiles[3 * 8 + 4] = Tile { x: 4, y: 3, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+
+    let bot1 = make_test_player(1, "BeltBot", 2, 3, .E)
+    bot1.is_bot = true
+    bot1.bot_skill = "tactician"
+    bot1.hand = [
+        make_card(10, .Move1), // Steps onto pit-bound express belt!
+        make_card(11, .Move2), // Hops right over belt onto CP1!
+        make_card(12, .PowerUp),
+        make_card(13, .PowerUp),
+        make_card(14, .PowerUp),
+        make_card(15, .PowerUp),
+    ]
+    let r1 = make_test_room("bot_test", [bot1])
+    r1.custom_board = .Some(b1)
+    let picks1 = choose_bot_program(r1, 1)
+    assert(picks1.len() == 5)
+    assert(picks1[0] == 11) // Uses Move2 to land directly on CP1 and avoid belt->pit
+
+    // 2. Board laser covers row y=2 (strength 3). Moving North into (2, 2) gets blasted;
+    // holding still on (2, 3) avoids laser damage.
+    let b2 = make_bot_test_board(8, 8)
+    b2.lasers = [BoardLaser { x: 0, y: 2, dir: .E, strength: 3 }]
+    b2.tiles[0 * 8 + 7] = Tile { x: 7, y: 0, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+    let bot2 = make_test_player(1, "SafeBot", 2, 3, .N)
+    bot2.is_bot = true
+    bot2.bot_skill = "master"
+    bot2.hand = [
+        make_card(20, .Move1), // Lands in strength-3 laser!
+        make_card(21, .PowerUp),
+        make_card(22, .PowerUp),
+        make_card(23, .PowerUp),
+        make_card(24, .PowerUp),
+        make_card(25, .PowerUp),
+    ]
+    let r2 = make_test_room("bot_test", [bot2])
+    r2.custom_board = .Some(b2)
+    let picks2 = choose_bot_program(r2, 1)
+    assert(picks2.len() == 5)
+    assert(!vec_contains_u64(picks2, 20)) // Avoids parking in strength-3 laser
+}
+
+test "bot AI plans around jammed short circuit variants" {
+    let b = make_bot_test_board(8, 8)
+    b.tiles[4 * 8 + 6] = Tile { x: 6, y: 4, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+    // Bot starts at (1, 4) facing East; jammed R2 is Runaway Surge (Fwd 5) -> lands directly on CP1 at (6, 4)!
+    let bot = make_test_player(1, "JamBot", 1, 4, .E)
+    bot.is_bot = true
+    bot.bot_skill = "tactician"
+    bot.jammed_registers = [
+        JammedRegister { register: 2, card: Card { id: 901, kind: .ShortCircuit, priority: 0, variant: 1 } },
+    ]
+    bot.hand = [
+        make_card(1, .PowerUp),
+        make_card(2, .TurnLeft), // Would make R2 Runaway Surge go North off-board!
+        make_card(3, .TurnRight),
+        make_card(4, .BackUp),
+        make_card(5, .PowerUp),
+    ]
+    let room = make_test_room("bot_test", [bot])
+    room.custom_board = .Some(b)
+    let picks = choose_bot_program(room, 1)
+    assert(picks.len() == 5)
+    assert(picks[1] == 901) // Jammed card pinned at R2 (index 1)
+    assert(picks[0] != 2 && picks[0] != 3) // Keeps facing East so R2 surges straight into CP1!
+}
+
+test "aggressive bot favors shooting opponents more than passive bot" {
+    let b = make_bot_test_board(8, 8)
+    b.tiles[0 * 8 + 7] = Tile { x: 7, y: 0, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+
+    // Bot at (2, 4) facing North; opponent at (2, 3) facing East (directly North of bot).
+    // Turning Right aims away; staying North or hitting PowerUp keeps laser aimed at opponent (2, 3).
+    // Better yet: bot at (2, 4) facing West; opponent at (2, 2) facing South (not hitting bot if bot moves away).
+    let bot_aggr = make_test_player(1, "Aggro", 2, 4, .S)
+    bot_aggr.is_bot = true
+    bot_aggr.bot_skill = "master"
+    bot_aggr.bot_aggression = "aggressive"
+    bot_aggr.hand = [
+        make_card(1, .UTurn), // Aims North straight at opponent at (2, 2)
+        make_card(2, .Move1), // Steps away South (away from CP1, away from opp)
+        make_card(3, .Move1),
+        make_card(4, .Move1),
+        make_card(5, .Move1),
+        make_card(6, .Move1),
+    ]
+    let opp = make_test_player(2, "Rival", 2, 2, .E)
+    let r_aggr = make_test_room("bot_test", [bot_aggr, opp])
+    r_aggr.custom_board = .Some(b)
+    let picks_aggr = choose_bot_program(r_aggr, 1)
+    assert(picks_aggr[0] == 1) // Immediately U-Turns to shoot rival on R1!
+
+    // Compare passive vs aggressive when opponent is South (opposite direction of CP1 at (7, 0))
+    let b2 = make_bot_test_board(8, 8)
+    b2.tiles[0 * 8 + 7] = Tile { x: 7, y: 0, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+    let opp_s = make_test_player(2, "Target", 2, 6, .N) // Aiming North at bot!
+    let bot_p = make_test_player(1, "Calm", 2, 4, .E)
+    bot_p.is_bot = true
+    bot_p.bot_skill = "tactician"
+    bot_p.bot_aggression = "passive"
+    bot_p.hand = [
+        make_card(10, .TurnRight), // Faces South toward Target (trades laser hits)
+        make_card(11, .PowerUp),
+        make_card(12, .PowerUp),
+        make_card(13, .PowerUp),
+        make_card(14, .PowerUp),
+        make_card(15, .PowerUp),
+    ]
+    let rp = make_test_room("bot_test", [bot_p, opp_s])
+    rp.custom_board = .Some(b2)
+    let pp = choose_bot_program(rp, 1)
+    assert(pp[0] != 10) // Passive does not turn to trade laser shots
+}
+
+test "master bot purges reboot fault with energy and powers down safely when overloaded" {
+    let b = make_bot_test_board(8, 8)
+    b.tiles[0 * 8 + 7] = Tile { x: 7, y: 0, kind: .Checkpoint, dir: .N, turn: "", walls: 0, registers: [], param: 1 }
+
+    // 1. Purge RebootFault when holding 1E.
+    let bot1 = make_test_player(1, "Purger", 3, 4, .N)
+    bot1.is_bot = true
+    bot1.bot_skill = "master"
+    bot1.robot.energy = 1
+    bot1.hand = [
+        make_card(1, .Move1),
+        make_card(2, .RebootFault),
+    ]
+    let r1 = make_test_room("bot_test", [bot1])
+    r1.custom_board = .Some(b.clone())
+    let shut1 = prepare_bot_turn(mut r1, 0)
+    assert(!shut1)
+    assert(r1.players[0].robot.energy == 0)
+    assert(r1.players[0].hand.len() == 1)
+    assert(r1.players[0].hand[0].id == 1)
+
+    // 2. Power down safely when overloaded with 5 Faults.
+    let bot2 = make_test_player(1, "Tired", 3, 4, .N)
+    bot2.is_bot = true
+    bot2.bot_skill = "master"
+    bot2.faults_count = 5
+    bot2.hand = [
+        make_card(10, .Glitch),
+        make_card(11, .Glitch),
+        make_card(12, .Glitch),
+        make_card(13, .Glitch),
+        make_card(14, .Glitch),
+    ]
+    let r2 = make_test_room("bot_test", [bot2])
+    r2.custom_board = .Some(b)
+    let shut2 = prepare_bot_turn(mut r2, 0)
+    assert(shut2)
+    assert(r2.players[0].robot.shutdown)
+    assert(r2.players[0].locked)
+    assert(r2.players[0].faults_count == 0)
 }

@@ -191,9 +191,39 @@ export interface CardRenderOptions {
   jammed?: boolean;
 }
 
+function renderShortCircuitStepsBox(detail: string, accent: string, compact: boolean): string {
+  const steps = detail
+    .split("→")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (steps.length === 0) {
+    return renderCardArtwork("short_circuit", accent);
+  }
+  const boxY = compact ? 13 : 16;
+  const boxH = compact ? 62 : 66;
+  const lineFont = steps.length === 1 ? "13.5" : steps.length === 2 ? "11" : "9.8";
+  const lineStep = steps.length === 1 ? 0 : steps.length === 2 ? 20 : 16;
+  const startY = boxY + boxH / 2 - ((steps.length - 1) * lineStep) / 2;
+
+  const lines = steps.map((step, i) => {
+    const y = startY + i * lineStep;
+    const prefix = i > 0 ? "→ " : "";
+    return `<text x="60" y="${y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, monospace" font-size="${lineFont}" font-weight="900" fill="#ffe4e6">${escapeHtml(`${prefix}${step.toUpperCase()}`)}</text>`;
+  });
+
+  return [
+    `<rect x="10" y="${boxY}" width="100" height="${boxH}" rx="6" fill="#1b0710" stroke="#f43f5e" stroke-width="1.6"/>`,
+    `<polyline points="20,${boxY + 7} 16,${boxY + 14} 20,${boxY + 14} 17,${boxY + 21}" fill="none" stroke="${accent}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>`,
+    `<polyline points="103,${boxY + 7} 99,${boxY + 14} 103,${boxY + 14} 100,${boxY + 21}" fill="none" stroke="${accent}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>`,
+    ...lines,
+  ].join("");
+}
+
 export function renderCardSvg(card: CardView, opts: CardRenderOptions = {}): string {
   const style = getCardStyle(card.kind, card.is_fault);
   const gradId = `cg-${card.kind}-${card.id}`;
+  const isShortCircuit = card.kind === "short_circuit";
+  const scDetail = isShortCircuit && card.detail ? card.detail.trim() : "";
   const slotBadge = opts.jammed
     ? `<rect x="8" y="8" width="38" height="17" rx="4" fill="#f43f5e"/><text x="27" y="20" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="900" fill="#ffffff">JAM</text>`
     : opts.slotIndex !== undefined
@@ -207,24 +237,39 @@ export function renderCardSvg(card: CardView, opts: CardRenderOptions = {}): str
       : `<rect x="80" y="8" width="32" height="17" rx="4" fill="#090e16" stroke="#f43f5e" stroke-width="1"/><text x="96" y="20" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" font-weight="800" fill="#fda4af">ERR</text>`;
 
   const hint = card.is_fault
-    ? card.kind === "short_circuit" && card.detail && card.detail.trim().length > 0
-      ? card.detail.trim()
+    ? isShortCircuit
+      ? scDetail.length > 0
+        ? "SHORT CIRCUIT"
+        : FAULT_HINT_BY_KIND.short_circuit ?? "Fault card"
       : FAULT_HINT_BY_KIND[card.kind] ?? "Fault card"
     : "";
   const footerHeight = card.is_fault ? 34 : 26;
   const viewH = opts.compact ? 140 : 152;
   const titleY = card.is_fault ? viewH - 22 : viewH - 12;
+  const titleFontSize =
+    card.name.length > 16 ? "9" : card.name.length > 12 ? "10.2" : "12";
+  const artwork =
+    isShortCircuit && scDetail.length > 0
+      ? renderShortCircuitStepsBox(scDetail, style.accent, opts.compact === true)
+      : renderCardArtwork(card.kind, style.accent);
+  const svgTitle = isShortCircuit && scDetail.length > 0
+    ? `<title>${escapeHtml(`${card.name} — Short Circuit: ${scDetail}`)}</title>`
+    : "";
+  const ariaLabel = isShortCircuit && scDetail.length > 0
+    ? `${card.name} card (Short Circuit: ${scDetail})`
+    : `${card.name} card${card.is_fault ? " (Fault)" : `, priority ${card.priority}`}`;
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 ${viewH}" role="img" aria-label="${escapeHtml(card.name)} card${card.is_fault ? " (Fault)" : `, priority ${card.priority}`}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 ${viewH}" role="img" aria-label="${escapeHtml(ariaLabel)}">`,
+    svgTitle,
     `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${style.bgTop}"/><stop offset="100%" stop-color="${style.bgBottom}"/></linearGradient></defs>`,
     `<rect x="2" y="2" width="116" height="${viewH - 4}" rx="9" fill="url(#${gradId})" stroke="${style.border}" stroke-width="2.5"/>`,
     `<rect x="7" y="7" width="106" height="${viewH - 14}" rx="6" fill="none" stroke="${style.border}" stroke-width="0.7" opacity="0.35"/>`,
     slotBadge,
     priorityBadge,
-    `<g transform="translate(0 ${opts.compact ? 18 : 22})">${renderCardArtwork(card.kind, style.accent)}</g>`,
+    `<g transform="translate(0 ${opts.compact ? 18 : 22})">${artwork}</g>`,
     `<rect x="4" y="${viewH - footerHeight - 4}" width="112" height="${footerHeight}" rx="5" fill="#080d14" opacity="0.82"/>`,
-    `<text x="60" y="${titleY}" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="${card.name.length > 12 ? "10.6" : "12"}" font-weight="800" fill="#edf2f7">${escapeHtml(card.name)}</text>`,
+    `<text x="60" y="${titleY}" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="${titleFontSize}" font-weight="800" fill="#edf2f7">${escapeHtml(card.name)}</text>`,
     card.is_fault
       ? `<text x="60" y="${viewH - 9}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="7.3" font-weight="700" fill="#fda4af">${escapeHtml(hint)}</text>`
       : "",

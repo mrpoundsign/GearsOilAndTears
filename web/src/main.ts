@@ -3,6 +3,7 @@ import { BoardAnimator } from "./board-animator";
 import {
   adjustExistingTileAt,
   applyEditorTool,
+  boardViewToCustomMapPayload,
   createStarterCustomMap,
   decodeCustomMapString,
   deleteSavedLocalMap,
@@ -54,6 +55,9 @@ import { renderTutorialDialogHtml, TUTORIAL_SLIDE_COUNT } from "./tutorial";
 import {
   escapeHtml,
   type BoardSummaryView,
+  type BoardView,
+  type BotAggression,
+  type BotSkill,
   type CardView,
   type ClientGameView,
   type CustomMapPayload,
@@ -79,6 +83,7 @@ interface AppState {
   startStreamDelay: number;
   sabotageTargetId: number;
   boards: BoardSummaryView[];
+  stockBoardCache: Record<string, BoardView>;
   boardsError: string | null;
   selectedBoardId: string;
   draftName: string;
@@ -146,6 +151,7 @@ const state: AppState = {
   startStreamDelay: 0,
   sabotageTargetId: 0,
   boards: [],
+  stockBoardCache: {},
   boardsError: null,
   selectedBoardId: "assembly_line",
   draftName: "",
@@ -1193,6 +1199,7 @@ function renderLandingHtml(): string {
       return renderMapsWorkshopHtml({
         activeTab: state.mapsTab,
         maps: state.customMaps,
+        stockBoards: state.boards,
         savedMaps: state.savedMaps,
         searchQuery: state.mapsSearch,
         sort: state.mapsSort,
@@ -1213,6 +1220,36 @@ function renderLandingHtml(): string {
     default:
       return renderHomeGateHtml();
   }
+}
+
+function formatBotTuningLabel(p: PlayerPublicView): string {
+  const sk = p.bot_skill ?? "tactician";
+  const ag = p.bot_aggression ?? "balanced";
+  const skLabel = sk === "rookie" ? "Rookie" : sk === "master" ? "Master" : "Tactician";
+  const agLabel = ag === "passive" ? "Passive" : ag === "aggressive" ? "Aggressive" : "Balanced";
+  return `${skLabel} · ${agLabel}`;
+}
+
+function renderBotTuningControlsHtml(p: PlayerPublicView, canHost: boolean): string {
+  if (!p.is_bot) return "";
+  if (!canHost) {
+    return `<span class="bot-tuning-label">${escapeHtml(formatBotTuningLabel(p))}</span>`;
+  }
+  const sk = p.bot_skill ?? "tactician";
+  const ag = p.bot_aggression ?? "balanced";
+  const disabled = state.busy ? " disabled" : "";
+  return `<div class="bot-tuning-row">
+    <select class="bot-select" data-action="bot-skill" data-player-id="${p.id}" aria-label="${escapeHtml(p.name)} skill"${disabled}>
+      <option value="rookie"${sk === "rookie" ? " selected" : ""}>Rookie</option>
+      <option value="tactician"${sk === "tactician" ? " selected" : ""}>Tactician</option>
+      <option value="master"${sk === "master" ? " selected" : ""}>Master</option>
+    </select>
+    <select class="bot-select" data-action="bot-aggression" data-player-id="${p.id}" aria-label="${escapeHtml(p.name)} aggression"${disabled}>
+      <option value="passive"${ag === "passive" ? " selected" : ""}>Passive</option>
+      <option value="balanced"${ag === "balanced" ? " selected" : ""}>Balanced</option>
+      <option value="aggressive"${ag === "aggressive" ? " selected" : ""}>Aggressive</option>
+    </select>
+  </div>`;
 }
 
 function renderStreamLobbyHtml(game: ClientGameView): string {
@@ -1241,6 +1278,7 @@ function renderStreamLobbyHtml(game: ClientGameView): string {
         <div class="stream-slot-info">
           <span class="stream-slot-name">${escapeHtml(p.name)}</span>
           <div style="display:flex;gap:0.3rem;flex-wrap:wrap;">${tags.join("")}</div>
+          ${renderBotTuningControlsHtml(p, canHost)}
         </div>
       </div>`;
     })
@@ -1343,11 +1381,14 @@ function renderClassicLobbyHtml(game: ClientGameView): string {
       if (p.is_bot) tags.push(`<span class="tag tag-bot">Bot</span>`);
       if (p.id === game.self_id) tags.push(`<span class="tag tag-you">You</span>`);
       return `<div class="roster-item">
-        <div class="roster-item-main">
-          ${renderPlayerBadgeSvg(p.color_id, 28)}
-          <strong>${escapeHtml(p.name)}</strong>
+        <div class="roster-item-top">
+          <div class="roster-item-main">
+            ${renderPlayerBadgeSvg(p.color_id, 28)}
+            <strong>${escapeHtml(p.name)}</strong>
+          </div>
+          <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${tags.join("")}</div>
         </div>
-        <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${tags.join("")}</div>
+        ${renderBotTuningControlsHtml(p, canHost)}
       </div>`;
     })
     .join("");
@@ -1612,6 +1653,21 @@ function renderStreamLockBoard(game: ClientGameView, curEv: StepEventView | null
     .join("");
 }
 
+function formatJammedSummary(jammedRegs: readonly JammedRegisterView[]): string {
+  if (jammedRegs.length === 0) return "";
+  const items = jammedRegs.map(
+    (j) => `R${j.register}: ${j.card.name}${j.card.detail ? ` (${j.card.detail})` : ""}`,
+  );
+  return `<strong>${jammedRegs.length} Jammed Register${jammedRegs.length > 1 ? "s" : ""}:</strong> ${escapeHtml(items.join(" · "))}. `;
+}
+
+function renderCardTitleAttr(card: CardView): string {
+  if (card.kind === "short_circuit" && card.detail) {
+    return ` title="${escapeHtml(`${card.name} — Short Circuit: ${card.detail}`)}"`;
+  }
+  return "";
+}
+
 function renderControllerViewHtml(game: ClientGameView): string {
   const self = getSelfPlayer(game);
   if (!self) return "";
@@ -1854,7 +1910,7 @@ function renderControllerViewHtml(game: ClientGameView): string {
         const isPurgeTarget = state.purgeMode;
         return `<div class="ctrl-register is-jammed${isPurgeTarget ? " is-purge-target" : ""}">
           <span class="ctrl-register-label">R${idx + 1} · JAM</span>
-          <button type="button" class="card-btn" data-action="jammed-card" data-card-id="${jammed.card.id}">
+          <button type="button" class="card-btn" data-action="jammed-card" data-card-id="${jammed.card.id}"${renderCardTitleAttr(jammed.card)}>
             ${renderCardSvg(jammed.card, { slotIndex: idx, compact: true, jammed: true })}
           </button>
         </div>`;
@@ -1890,7 +1946,7 @@ function renderControllerViewHtml(game: ClientGameView): string {
         class="card-btn ${isSlotted ? "is-slotted" : ""} ${isPurgeTarget ? "is-purge-target" : ""} ${isReqFault ? "is-required-fault" : ""}${dealCls}"${dealStyle}
         data-action="hand-card"
         data-card-id="${card.id}"
-        aria-pressed="${isSlotted ? "true" : "false"}"
+        aria-pressed="${isSlotted ? "true" : "false"}"${renderCardTitleAttr(card)}
       >
         ${isReqFault ? `<span class="must-play-badge">Must Play</span>` : ""}
         ${renderCardSvg(card, { slotIndex: isSlotted ? slotIdx : undefined })}
@@ -1901,7 +1957,7 @@ function renderControllerViewHtml(game: ClientGameView): string {
   const faultNotice =
     faultStatus.required > 0 || jammedRegs.length > 0
       ? `<div class="fault-required-banner" role="alert">
-          ${jammedRegs.length > 0 ? `<strong>${jammedRegs.length} Jammed Register${jammedRegs.length > 1 ? "s" : ""}!</strong> ` : ""}
+          ${formatJammedSummary(jammedRegs)}
           ${faultStatus.required > 0 ? `Slot all ${faultStatus.required} Fault card${faultStatus.required > 1 ? "s" : ""} in hand (${faultStatus.slotted}/${faultStatus.required}), ` : ""}
           or use <strong>Purge Fault (1E)</strong>.
         </div>`
@@ -2197,7 +2253,7 @@ function renderProgrammingTray(game: ClientGameView): string {
         const isPurgeTarget = state.purgeMode;
         return `<div class="register-slot is-jammed${isPurgeTarget ? " is-purge-target" : ""}">
           <div class="register-label"><span>Register ${idx + 1}</span><span>Jammed</span></div>
-          <button type="button" class="card-btn" data-action="jammed-card" data-card-id="${jammed.card.id}">
+          <button type="button" class="card-btn" data-action="jammed-card" data-card-id="${jammed.card.id}"${renderCardTitleAttr(jammed.card)}>
             ${renderCardSvg(jammed.card, { slotIndex: idx, compact: true, jammed: true })}
           </button>
         </div>`;
@@ -2245,7 +2301,7 @@ function renderProgrammingTray(game: ClientGameView): string {
         class="card-btn ${isSlotted ? "is-slotted" : ""} ${isPurgeTarget ? "is-purge-target" : ""} ${isReqFault ? "is-required-fault" : ""}${dealCls}"${dealStyle}
         data-action="hand-card"
         data-card-id="${card.id}"
-        aria-pressed="${isSlotted ? "true" : "false"}"
+        aria-pressed="${isSlotted ? "true" : "false"}"${renderCardTitleAttr(card)}
       >
         ${isReqFault ? `<span class="must-play-badge">Must Play</span>` : ""}
         ${renderCardSvg(card, { slotIndex: isSlotted ? slotIdx : undefined })}
@@ -2256,7 +2312,7 @@ function renderProgrammingTray(game: ClientGameView): string {
   const faultNotice =
     faultStatus.required > 0 || jammedRegs.length > 0
       ? `<div class="fault-required-banner" role="alert">
-          ${jammedRegs.length > 0 ? `<strong>${jammedRegs.length} Jammed Register${jammedRegs.length > 1 ? "s" : ""}!</strong> ` : ""}
+          ${formatJammedSummary(jammedRegs)}
           ${faultStatus.required > 0 ? `Slot all ${faultStatus.required} Fault card${faultStatus.required > 1 ? "s" : ""} in hand (${faultStatus.slotted}/${faultStatus.required}), ` : ""}
           or <strong>Purge Fault (1E)</strong> before locking.
         </div>`
@@ -2914,7 +2970,7 @@ function bindEvents(): void {
     brandEl.classList.add("brand-home-link");
     brandEl.setAttribute("role", "link");
     brandEl.setAttribute("tabindex", "0");
-    brandEl.setAttribute("aria-label", "GOAT Home");
+    brandEl.setAttribute("aria-label", "G.O.A.T. Home");
     const goHome = () => {
       if (!state.game && !state.session) navigateLanding("home");
     };
@@ -3091,6 +3147,24 @@ function bindEvents(): void {
         (s) => defaultApi.setOptions(s.code, s.token, sab, delay),
         delay === 0 ? "Stream delay turned off." : `Stream delay set to ${delay}s.`,
       );
+    } else if (target.dataset.action === "bot-skill" && state.session) {
+      const playerId = Number(target.dataset.playerId);
+      const skill = target.value as BotSkill;
+      if (!Number.isNaN(playerId) && playerId > 0) {
+        void runGameAction(
+          (s) => defaultApi.manageBots(s.code, s.token, "configure", { playerId, skill }),
+          "Bot skill updated.",
+        );
+      }
+    } else if (target.dataset.action === "bot-aggression" && state.session) {
+      const playerId = Number(target.dataset.playerId);
+      const aggression = target.value as BotAggression;
+      if (!Number.isNaN(playerId) && playerId > 0) {
+        void runGameAction(
+          (s) => defaultApi.manageBots(s.code, s.token, "configure", { playerId, aggression }),
+          "Bot aggression updated.",
+        );
+      }
     } else if (target.id === "maps-sort-select") {
       const val = target.value;
       state.mapsSort = val === "plays" || val === "newest" ? val : "votes";
@@ -3402,6 +3476,31 @@ function bindEvents(): void {
         }
         break;
       }
+      case "stock-remix": {
+        const boardId = btn.dataset.boardId;
+        if (!boardId) break;
+        void (async () => {
+          try {
+            let fullBoard = state.stockBoardCache[boardId];
+            if (!fullBoard) {
+              fullBoard = await defaultApi.getBoard(boardId);
+              state.stockBoardCache[boardId] = fullBoard;
+            }
+            const payload = boardViewToCustomMapPayload(fullBoard);
+            state.editorMap = payload;
+            state.editorString = encodeCustomMapString(payload);
+            state.editorLocalId = null;
+            state.mapsTab = "editor";
+            state.mapsNotice = `Loaded stock arena "${fullBoard.name}" into the Map Editor for remixing.`;
+            state.mapsError = null;
+            render();
+          } catch (err) {
+            state.mapsError = formatError(err);
+            render();
+          }
+        })();
+        break;
+      }
       case "maps-play": {
         const mapId = btn.dataset.mapId;
         if (!mapId) break;
@@ -3699,7 +3798,7 @@ function bindEvents(): void {
             `${jammed.card.name} cleared from Register ${jammed.register} for 1 Energy.`,
           );
         } else {
-          showToast(`Register ${jammed.register} is jammed with Short Circuit (${jammed.card.detail || "compound move"}). Purge for 1E or execute this round.`, "info");
+          showToast(`Register ${jammed.register} is jammed with Short Circuit — ${jammed.card.name} (${jammed.card.detail || "wild fault"}). Purge for 1E or execute this round.`, "info");
         }
         break;
       }

@@ -595,8 +595,8 @@ export function renderRulesDialogBodyHtml(): string {
     </section>`,
 
     `<section class="rules-section">
-      <h3>Fault Cards (42-Card Mixed Fault Supply)</h3>
-      <p style="font-size:0.84rem;color:var(--ink-secondary);margin-block-end:0.65rem;">The shared Fault Supply contains <strong>30 Glitch · 5 Short Circuit · 4 Feedback Loop · 3 Reboot Fault</strong> cards shuffled together. Laser hits and reboots draw directly from this supply.</p>
+      <h3>Fault Cards (45-Card Mixed Fault Supply)</h3>
+      <p style="font-size:0.84rem;color:var(--ink-secondary);margin-block-end:0.65rem;">The shared Fault Supply contains <strong>30 Glitch · 8 Short Circuit · 4 Feedback Loop · 3 Reboot Fault</strong> cards shuffled together. Laser hits and reboots draw directly from this supply.</p>
       <div class="rules-grid">${faultMarkup}</div>
     </section>`,
 

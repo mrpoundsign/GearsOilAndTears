@@ -815,9 +815,8 @@ select:focus-visible {
 
 .roster-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.7rem;
+  flex-direction: column;
+  gap: 0.45rem;
   padding-inline: 0.75rem;
   padding-block: 0.6rem;
   border-radius: var(--radius-sm);
@@ -825,10 +824,47 @@ select:focus-visible {
   background: var(--bg-input);
 }
 
+.roster-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+}
+
 .roster-item-main {
   display: flex;
   align-items: center;
   gap: 0.65rem;
+}
+
+.bot-tuning-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-block-start: 0.1rem;
+}
+
+.bot-select {
+  padding: 0.22rem 0.45rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bot-select:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+
+.bot-tuning-label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
 }
 
 .tag {
@@ -3849,6 +3885,20 @@ body.obs-mode .board-svg-wrap svg {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+}
+
+.maps-stock-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.8rem;
+  padding: 0.65rem 0.85rem;
+}
+
+.maps-stock-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
 }
 
 .maps-toolbar {

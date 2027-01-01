@@ -6,6 +6,7 @@ import {
   WALL_WEST,
   escapeHtml,
   type BoardLaserView,
+  type BoardSummaryView,
   type BoardView,
   type CustomMapPayload,
   type CustomMapSummaryView,
@@ -222,6 +223,7 @@ export type MapsSortMode = "votes" | "plays" | "newest";
 export interface MapsWorkshopOptions {
   activeTab: MapsTab;
   maps: readonly CustomMapSummaryView[];
+  stockBoards?: readonly BoardSummaryView[];
   savedMaps?: readonly SavedLocalMap[];
   loading?: boolean;
   error?: string;
@@ -923,6 +925,42 @@ export function applyEditorTool(
   return { ...payload, tiles: dedupedTiles, lasers: cleanedLasers };
 }
 
+export function boardViewToCustomMapPayload(
+  board: BoardView,
+  nameSuffix = " Remix",
+): CustomMapPayload {
+  const maxBase = Math.max(1, 40 - nameSuffix.length);
+  const rawName = (board.name || "Stock Arena").trim();
+  const name = `${rawName.slice(0, maxBase).trim()}${nameSuffix}`;
+  const tiles: CustomMapTileDto[] = [];
+  for (const t of board.tiles) {
+    const walls = Math.trunc(t.walls ?? 0) & 15;
+    if (t.kind === "floor" && walls === 0) continue;
+    const dto: CustomMapTileDto = { x: t.x, y: t.y, kind: t.kind };
+    if (t.dir && (t.kind !== "floor" || t.dir !== "N")) dto.dir = t.dir;
+    if (t.turn === "cw" || t.turn === "ccw") dto.turn = t.turn;
+    if (walls !== 0) dto.walls = walls;
+    if (t.registers && t.registers.length > 0) dto.registers = [...t.registers];
+    if (t.param > 0) dto.param = t.param;
+    tiles.push(dto);
+  }
+  return {
+    v: 1,
+    name,
+    author: "Pilot",
+    description: (board.description || "").slice(0, 140),
+    width: board.width,
+    height: board.height,
+    tiles,
+    lasers: board.lasers.map((l) => ({
+      x: l.x,
+      y: l.y,
+      dir: l.dir,
+      strength: Math.max(1, Math.min(3, Math.trunc(l.strength || 1))),
+    })),
+  };
+}
+
 export function payloadToBoardView(payload: CustomMapPayload, id = "editor-preview"): BoardView {
   const byKey = new Map<string, CustomMapTileDto>();
   let checkpointCount = 0;
@@ -1202,7 +1240,24 @@ function renderBrowseTabHtml(opts: MapsWorkshopOptions): string {
           })
           .join("")}</div>`;
 
+  const stockBoards = opts.stockBoards ?? [];
+  const stockBarHtml =
+    stockBoards.length > 0
+      ? `<div class="maps-stock-bar panel">
+          <span class="ed-section-label" style="margin:0;">Remix Stock Arena:</span>
+          <div class="maps-stock-btns">
+            ${stockBoards
+              .map(
+                (sb) =>
+                  `<button type="button" class="btn btn-sm btn-secondary" data-action="stock-remix" data-board-id="${escapeHtml(sb.id)}" title="${escapeHtml(sb.description)}">${escapeHtml(sb.name)} (${sb.width}×${sb.height})</button>`,
+              )
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
   return `<div class="maps-browse">
+    ${stockBarHtml}
     <div class="maps-toolbar panel">
       <div class="maps-search-group">
         <input id="maps-search-input" class="input" type="search" placeholder="Search maps by name, author, or theme…" value="${escapeHtml(search)}" aria-label="Search community maps" />
@@ -1260,7 +1315,24 @@ function renderSavedTabHtml(opts: MapsWorkshopOptions): string {
           })
           .join("")}</div>`;
 
+  const stockBoards = opts.stockBoards ?? [];
+  const stockBarHtml =
+    stockBoards.length > 0
+      ? `<div class="maps-stock-bar panel">
+          <span class="ed-section-label" style="margin:0;">Remix Stock Arena:</span>
+          <div class="maps-stock-btns">
+            ${stockBoards
+              .map(
+                (sb) =>
+                  `<button type="button" class="btn btn-sm btn-secondary" data-action="stock-remix" data-board-id="${escapeHtml(sb.id)}" title="${escapeHtml(sb.description)}">${escapeHtml(sb.name)} (${sb.width}×${sb.height})</button>`,
+              )
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
   return `<div class="maps-browse">
+    ${stockBarHtml}
     <div class="maps-toolbar panel">
       <div class="maps-import-group">
         <input id="local-import-input" class="input" type="text" placeholder="Paste GOATMAP1:… string to save locally" aria-label="Save GOATMAP1 string locally" />
@@ -1317,6 +1389,22 @@ function renderEditorTabHtml(opts: MapsWorkshopOptions): string {
       .join("") +
     `<button type="button" class="btn btn-sm btn-secondary ed-invert-btn" data-action="ed-push-invert" title="Invert active registers (e.g. 1,3,5 ↔ 2,4)"${allPushSelected ? " disabled" : ""}>⇄ Invert</button>`;
 
+  const stockBoards = opts.stockBoards ?? [];
+  const stockRemixEditorHtml =
+    stockBoards.length > 0
+      ? `<div class="ed-section">
+          <span class="ed-section-label">Remix Stock Arena</span>
+          <div class="ed-btn-row">
+            ${stockBoards
+              .map(
+                (sb) =>
+                  `<button type="button" class="btn btn-sm btn-ghost" data-action="stock-remix" data-board-id="${escapeHtml(sb.id)}" title="Load ${escapeHtml(sb.name)} into the editor">${escapeHtml(sb.name)}</button>`,
+              )
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
   const checklistHtml = isValid
     ? `<div class="ed-valid-ok">✓ Ready to publish! All arena checks passed (${map.width}×${map.height}, ${map.lasers.length}/24 lasers).</div>`
     : `<ul class="ed-valid-errors">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>`;
@@ -1368,6 +1456,8 @@ function renderEditorTabHtml(opts: MapsWorkshopOptions): string {
         <span class="ed-section-label">Push Panel Active Registers</span>
         <div class="ed-btn-row">${pushRegsHtml}</div>
       </div>
+
+      ${stockRemixEditorHtml}
 
       <div class="ed-section">
         <span class="ed-section-label">Validation Checklist</span>

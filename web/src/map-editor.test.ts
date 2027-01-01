@@ -4,6 +4,7 @@ import {
   MAP_STRING_PREFIX,
   adjustExistingTileAt,
   applyEditorTool,
+  boardViewToCustomMapPayload,
   createStarterCustomMap,
   decodeCustomMapString,
   deleteSavedLocalMap,
@@ -493,5 +494,56 @@ describe("map-editor", () => {
     expect(swappedSp.param).toBe(6);
     expect(swappedSp.payload.tiles.find((t) => t.x === sp1.x && t.y === sp1.y)?.param).toBe(6);
     expect(swappedSp.payload.tiles.find((t) => t.x === sp6.x && t.y === sp6.y)?.param).toBe(1);
+  });
+
+  it("converts stock BoardView into a valid editable CustomMapPayload and renders stock remix controls", () => {
+    const starter = createStarterCustomMap(10, 10);
+    const board = payloadToBoardView(starter, "assembly_line");
+    board.name = "Assembly Line";
+    board.difficulty = "Beginner";
+    const remixed = boardViewToCustomMapPayload(board);
+    expect(remixed.name).toBe("Assembly Line Remix");
+    expect(remixed.width).toBe(10);
+    expect(remixed.height).toBe(10);
+    expect(remixed.tiles.some((t) => t.kind === "floor" && !t.walls)).toBe(false);
+    expect(validateCustomMap(remixed)).toEqual([]);
+
+    const roundTripped = decodeCustomMapString(encodeCustomMapString(remixed));
+    expect(roundTripped.name).toBe("Assembly Line Remix");
+    expect(roundTripped.lasers.length).toBe(board.lasers.length);
+
+    const stockSummary = {
+      id: "assembly_line",
+      name: "Assembly Line",
+      difficulty: "Beginner",
+      width: 10,
+      height: 10,
+      checkpoint_count: 3,
+      description: "Beginner arena",
+    };
+    const browseHtml = renderMapsWorkshopHtml({
+      activeTab: "browse",
+      maps: [],
+      stockBoards: [stockSummary],
+      editorMap: starter,
+      editorTool: "conveyor",
+      editorDir: "E",
+      editorParam: 1,
+      editorPushRegs: [1, 3, 5],
+    });
+    expect(browseHtml).toContain('data-action="stock-remix" data-board-id="assembly_line"');
+
+    const editorHtml = renderMapsWorkshopHtml({
+      activeTab: "editor",
+      maps: [],
+      stockBoards: [stockSummary],
+      editorMap: starter,
+      editorTool: "conveyor",
+      editorDir: "E",
+      editorParam: 1,
+      editorPushRegs: [1, 3, 5],
+    });
+    expect(editorHtml).toContain("Remix Stock Arena");
+    expect(editorHtml).toContain('data-action="stock-remix" data-board-id="assembly_line"');
   });
 });

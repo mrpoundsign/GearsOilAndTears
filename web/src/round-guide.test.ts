@@ -81,7 +81,7 @@ describe("round-guide", () => {
     expect(html).toContain("Reboot Rules");
     expect(html).toContain("Purge Fault");
     expect(html).toContain("Overclock Draw");
-    expect(html).toContain("42-Card Mixed Fault Supply");
+    expect(html).toContain("45-Card Mixed Fault Supply");
     expect(html).toContain("30 Glitch");
     expect(html).toContain("Sabotage Mode");
     expect(html).toContain("Fault Cards");

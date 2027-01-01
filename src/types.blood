@@ -123,6 +123,8 @@ pub struct Player {
     pub jammed_registers: Vec<JammedRegister> = []
     pub last_seen_sec: i64 = 0
     pub left: bool = false
+    pub bot_skill: str = "tactician"
+    pub bot_aggression: str = "balanced"
 }
 
 // Snapshot of a single robot captured inside a StepEvent.
@@ -276,6 +278,8 @@ pub struct PlayerPublicView {
     pub faults_count: u64
     pub turn_order: u64 = 0
     pub shutdown: bool = false
+    pub bot_skill: str = "tactician"
+    pub bot_aggression: str = "balanced"
 }
 
 @derive(std.Json)
@@ -388,6 +392,9 @@ pub struct JoinGameReq {
 pub struct BotsReq {
     pub token: str
     pub action: str
+    pub player_id: u64 = 0
+    pub skill: str = ""
+    pub aggression: str = ""
 }
 
 @derive(std.Json)

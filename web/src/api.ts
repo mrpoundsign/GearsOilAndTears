@@ -1,5 +1,8 @@
 import type {
+  BoardView,
   BoardsResponseView,
+  BotAggression,
+  BotSkill,
   ClientGameView,
   CustomMapPayload,
   CustomMapsResponseView,
@@ -88,6 +91,11 @@ export class ArenaApiClient {
     return this.requestJson<BoardsResponseView>("/api/boards");
   }
 
+  public getBoard(boardId: string): Promise<BoardView> {
+    const cleanId = encodeURIComponent(boardId.trim());
+    return this.requestJson<BoardView>(`/api/boards/${cleanId}`);
+  }
+
   public createGame(
     hostName: string,
     boardId: string,
@@ -160,12 +168,21 @@ export class ArenaApiClient {
     });
   }
 
-  public manageBots(code: string, token: string, action: "add" | "remove"): Promise<ClientGameView> {
+  public manageBots(
+    code: string,
+    token: string,
+    action: "add" | "remove" | "configure",
+    opts?: { playerId?: number; skill?: BotSkill; aggression?: BotAggression },
+  ): Promise<ClientGameView> {
     const cleanCode = encodeURIComponent(code.trim().toUpperCase());
+    const body: Record<string, unknown> = { token, action };
+    if (opts?.playerId !== undefined) body.player_id = opts.playerId;
+    if (opts?.skill !== undefined) body.skill = opts.skill;
+    if (opts?.aggression !== undefined) body.aggression = opts.aggression;
     return this.requestJson<ClientGameView>(`/api/games/${cleanCode}/bots`, {
       method: "POST",
       headers: { "X-Player-Token": token },
-      body: JSON.stringify({ token, action }),
+      body: JSON.stringify(body),
     });
   }
 

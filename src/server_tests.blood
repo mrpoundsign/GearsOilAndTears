@@ -629,7 +629,7 @@ test "mandatory fault enforcement, purge glitch unlock, and turn_order ranks" {
     }
 }
 
-test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_fault" {
+test "mixed 45-card fault supply, options endpoint, sabotage attacks, and purge_fault" {
     provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(9999), http.Call.Loopback } {
         // 1. Create stream room with sabotage disabled initially
         let r_create = http.Call.execute(
@@ -684,7 +684,7 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
         )?
         assert(r_start.status == 200)
         let started = r_start.json<ClientGameView>()?
-        assert(started.fault_supply_count == 42)
+        assert(started.fault_supply_count == 45)
 
         // Post-start options change returns 409
         let r_opt_409 = http.Call.execute(
@@ -701,7 +701,7 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
         assert(r_sab_off.status == 400)
     }
 
-    // Direct store tests: sabotage enabled, self-target/energy checks, last_notice on /spectate, purge_fault, rematch reset to 42
+    // Direct store tests: sabotage enabled, self-target/energy checks, last_notice on /spectate, purge_fault, rematch reset to 45
     provide { std.sys.Clock.Test } {
     let store = RoomStore.new(4321, test_sip_key())
     let .Ok(disp) = create_room_with_options(mut store, "", "assembly_line", "stream", true) else {
@@ -722,7 +722,7 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
         return
     }
     assert(started.sabotage_enabled)
-    assert(started.fault_supply_count == 42)
+    assert(started.fault_supply_count == 45)
 
     // Insufficient energy -> 400
     assert(spend_energy(mut store, code, p1.token, "sabotage_short_circuit", 0, p2.player_id).is_err())
@@ -757,22 +757,22 @@ test "mixed 42-card fault supply, options endpoint, sabotage attacks, and purge_
     assert(sp.last_notice.contains("Short Circuit"))
 
     // purge_fault works for ShortCircuit, RebootFault, and Glitch (1E each)
-    // (sabotage_short_circuit popped 1 Short Circuit from the 42-card supply -> 41, purging returns it -> 42)
+    // (sabotage_short_circuit popped 1 Short Circuit from the 45-card supply -> 44, purging returns it -> 45)
     let .Ok(p_sc) = spend_energy(mut store, code, p1.token, "purge_fault", 7001, 0) else {
         assert(false)
         return
     }
-    assert(p_sc.fault_supply_count == 42)
+    assert(p_sc.fault_supply_count == 45)
     assert(spend_energy(mut store, code, p1.token, "purge_fault", 7002, 0).is_ok())
     assert(spend_energy(mut store, code, p1.token, "purge_fault", 7003, 0).is_ok())
 
-    // Rematch resets fault_supply_count back to 42 and clears last_notice
+    // Rematch resets fault_supply_count back to 45 and clears last_notice
     store.rooms.with_value_mut(idx, { mut r => r.phase = "finished" })
     let .Ok(rm) = rematch(mut store, code, disp.token) else {
         assert(false)
         return
     }
-    assert(rm.fault_supply_count == 42)
+    assert(rm.fault_supply_count == 45)
     assert(rm.last_notice == "")
     assert(rm.sabotage_enabled)
     }
@@ -1031,7 +1031,8 @@ test "jammed short circuit pinning, purge, bot locking, and rematch reset" {
     }
     assert(view.jammed_registers.len() == 1)
     assert(view.jammed_registers[0].register == 3)
-    assert(view.jammed_registers[0].card.detail == "Back 3 → Turn Right")
+    assert(view.jammed_registers[0].card.name == "Stutter Step")
+    assert(view.jammed_registers[0].card.detail == "Fwd 3 → Right → Back 1")
 
     // Submitting without jammed card at slot 3 -> 400
     assert(submit_program(mut store, code, p1.token, hand_ids).is_err())
@@ -1048,7 +1049,8 @@ test "jammed short circuit pinning, purge, bot locking, and rematch reset" {
     }
     assert(after.last_locked_program.len() == 5)
     assert(after.last_locked_program[2].id == sc_human.id)
-    assert(after.last_locked_program[2].detail == "Back 3 → Turn Right")
+    assert(after.last_locked_program[2].name == "Stutter Step")
+    assert(after.last_locked_program[2].detail == "Fwd 3 → Right → Back 1")
 
     // Verify bot's last_locked_program pinned sc_bot at register 2 (index 1)
     let bot_view_check = store.rooms.get_view_str(code)
@@ -1266,6 +1268,37 @@ test "custom maps HTTP API flow, voting, re-import, and playable custom arena" {
     }
 }
 
+priv fn valid_five_ids(view: ClientGameView) -> Vec<u64> {
+    let slots: Vec<u64> = Vec.filled(5, 0)
+    for i in 0..view.jammed_registers.len() {
+        let jr = view.jammed_registers[i]
+        if jr.register >= 1 && jr.register <= 5 {
+            slots[jr.register - 1] = jr.card.id
+        }
+    }
+    for h in 0..view.hand.len() {
+        let c = view.hand[h]
+        if !c.is_fault { continue }
+        for s in 0..5 {
+            if slots[s] == 0 {
+                slots[s] = c.id
+                break
+            }
+        }
+    }
+    for h in 0..view.hand.len() {
+        let c = view.hand[h]
+        if c.is_fault { continue }
+        for s in 0..5 {
+            if slots[s] == 0 {
+                slots[s] = c.id
+                break
+            }
+        }
+    }
+    slots
+}
+
 test "turn order starts randomly and rotates who goes first each round" {
     provide { std.sys.Clock.Test } {
         let store = RoomStore.new(6161, test_sip_key())
@@ -1323,14 +1356,14 @@ test "turn order starts randomly and rotates who goes first each round" {
             return
         }
         let first_r1: u64 = if r1.players[0].turn_order == 1 { 0 } else if r1.players[1].turn_order == 1 { 1 } else { 2 }
-        let .Ok(r2) = submit_program(mut store, code, p1.token, first_five_ids(p1_r1.hand)) else {
+        let .Ok(r2) = submit_program(mut store, code, p1.token, valid_five_ids(p1_r1)) else {
             assert(false)
             return
         }
         if r2.phase == "programming" {
             let first_r2: u64 = if r2.players[0].turn_order == 1 { 0 } else if r2.players[1].turn_order == 1 { 1 } else { 2 }
             assert(first_r2 != first_r1)
-            let .Ok(r3) = submit_program(mut store, code, p1.token, first_five_ids(r2.hand)) else {
+            let .Ok(r3) = submit_program(mut store, code, p1.token, valid_five_ids(r2)) else {
                 assert(false)
                 return
             }
@@ -1580,5 +1613,120 @@ test "player 5-minute timeout removes lobby guests, converts mid-match idle play
         assert(RoomStore.room_count(store) == 1)
         assert(RoomStore.prune_empty_rooms(mut store, now_sec + PLAYER_ACTIVE_TIMEOUT_SEC + 1) == 1)
         assert(RoomStore.room_count(store) == 0)
+    }
+}
+
+test "GET /api/boards/{id} returns full stock board view and 404 for unknown board" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(6161), http.Call.Loopback } {
+        let r_al = http.Call.execute(http.ClientRequest.get("http://local.test/api/boards/assembly_line"))?
+        assert(r_al.status == 200)
+        let al = r_al.json<BoardView>()?
+        assert(al.id == "assembly_line")
+        assert(al.width == 10 && al.height == 10)
+        assert(al.tiles.len() == 100)
+        assert(al.lasers.len() > 0)
+
+        let r_cf = http.Call.execute(http.ClientRequest.get("http://local.test/api/boards/crossfire_foundry"))?
+        assert(r_cf.status == 200)
+        assert(r_cf.json<BoardView>()?.checkpoint_count == 3)
+
+        let r_pg = http.Call.execute(http.ClientRequest.get("http://local.test/api/boards/pitfall_gauntlet"))?
+        assert(r_pg.status == 200)
+        assert(r_pg.json<BoardView>()?.checkpoint_count == 4)
+
+        let r_404 = http.Call.execute(http.ClientRequest.get("http://local.test/api/boards/no_such_board"))?
+        assert(r_404.status == 404)
+    }
+}
+
+test "POST /api/games/{code}/bots supports custom skill/aggression, configure, and targeted remove" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, ArenaApp.Test(7171), http.Call.Loopback } {
+        let r_create = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games")
+                .with_json(CreateGameReq { host_name: "Host", board_id: "assembly_line" })
+        )?
+        assert(r_create.status == 201)
+        let host = r_create.json<JoinResponseView>()?
+        let code = host.code
+
+        // Add bot with custom skill and aggression
+        let r_add1 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "add", skill: "master", aggression: "aggressive" })
+        )?
+        assert(r_add1.status == 200)
+        let v1 = r_add1.json<ClientGameView>()?
+        assert(v1.players.len() == 2)
+        let bot1_id = v1.players[1].id
+        assert(v1.players[1].bot_skill == "master")
+        assert(v1.players[1].bot_aggression == "aggressive")
+
+        // Add default bot (tactician / balanced)
+        let r_add2 = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "add" })
+        )?
+        assert(r_add2.status == 200)
+        let v2 = r_add2.json<ClientGameView>()?
+        assert(v2.players.len() == 3)
+        assert(v2.players[2].bot_skill == "tactician")
+        assert(v2.players[2].bot_aggression == "balanced")
+
+        // Configure bot1 to rookie / passive
+        let r_cfg = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "configure", player_id: bot1_id, skill: "rookie", aggression: "passive" })
+        )?
+        assert(r_cfg.status == 200)
+        let vc = r_cfg.json<ClientGameView>()?
+        assert(vc.players[1].bot_skill == "rookie")
+        assert(vc.players[1].bot_aggression == "passive")
+
+        // Reject invalid skill (400) and configuring a human player (400)
+        let r_bad = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "configure", player_id: bot1_id, skill: "godmode" })
+        )?
+        assert(r_bad.status == 400)
+
+        let r_human = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "configure", player_id: host.player_id, skill: "master" })
+        )?
+        assert(r_human.status == 400)
+
+        // Targeted remove by player_id removes bot1 and keeps bot2
+        let r_rem = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "remove", player_id: bot1_id })
+        )?
+        assert(r_rem.status == 200)
+        let vr = r_rem.json<ClientGameView>()?
+        assert(vr.players.len() == 2)
+        assert(vr.players[1].id == v2.players[2].id)
+
+        // Non-host cannot configure bots (403)
+        let r_join = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/join")
+                .with_json(JoinGameReq { player_name: "Guest" })
+        )?
+        let guest = r_join.json<JoinResponseView>()?
+        let r_forbid = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: guest.token.clone(), action: "configure", player_id: v2.players[2].id, skill: "rookie" })
+        )?
+        assert(r_forbid.status == 403)
+
+        // Post-start configure returns 409
+        let r_start = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/start")
+                .with_json(StartReq { token: host.token.clone() })
+        )?
+        assert(r_start.status == 200)
+        let r_post = http.Call.execute(
+            http.ClientRequest.post("http://local.test/api/games/${code}/bots")
+                .with_json(BotsReq { token: host.token.clone(), action: "configure", player_id: v2.players[2].id, skill: "master" })
+        )?
+        assert(r_post.status == 409)
     }
 }

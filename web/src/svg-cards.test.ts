@@ -59,21 +59,42 @@ describe("svg-cards", () => {
     expect(preview).not.toContain(">0</text>");
   });
 
-  it("renders short_circuit compound detail and JAM badge when jammed", () => {
+  it("renders short_circuit class maneuver steps, card name, and JAM badge when jammed", () => {
     const sc: CardView = {
       id: 42,
       kind: "short_circuit",
-      name: "Short Circuit",
+      name: "Stutter Step",
       priority: 0,
       is_fault: true,
-      variant: 1,
-      detail: "Move 2 → Turn Left",
+      variant: 2,
+      detail: "Fwd 3 → Right → Back 1",
     };
     const svg = renderCardSvg(sc, { slotIndex: 1, compact: true, jammed: true });
     expect(svg).toContain("JAM");
-    expect(svg).toContain("Move 2 → Turn Left");
+    expect(svg).toContain("Stutter Step");
+    expect(svg).toContain("SHORT CIRCUIT");
+    expect(svg).toContain("FWD 3");
+    expect(svg).toContain("→ RIGHT");
+    expect(svg).toContain("→ BACK 1");
     expect(svg).toContain("ERR");
     expect(svg).not.toContain(">R2</text>");
+  });
+
+  it("renders single-step short_circuit maneuver prominently", () => {
+    const sc: CardView = {
+      id: 43,
+      kind: "short_circuit",
+      name: "Transmission Failure",
+      priority: 0,
+      is_fault: true,
+      variant: 3,
+      detail: "Back 4",
+    };
+    const svg = renderCardSvg(sc);
+    expect(svg).toContain("Transmission Failure");
+    expect(svg).toContain("BACK 4");
+    expect(svg).toContain("SHORT CIRCUIT");
+    expect(svg).toContain("Transmission Failure — Short Circuit: Back 4");
   });
 
   it("exposes all 4 renamed Fault cards with clean terminology", () => {

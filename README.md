@@ -1,4 +1,4 @@
-# GOAT — Gears, Oil And Tears
+# G.O.A.T. — Gears, Oil And Tears
 
 A multiplayer, web-based RoboRally-inspired factory-floor programming game built with a **Blood** backend and a **pure-SVG TypeScript** frontend.
 
@@ -27,10 +27,10 @@ Each round executes 5 registers (`1` through `5`) in strict deterministic order:
 
 ## Fault Cards & Mixed Fault Supply
 
-Taking laser damage or factory hazards draws from a shared, shuffled **42-card Mixed Fault Supply** (`30 Glitch · 5 Short Circuit · 4 Feedback Loop · 3 Reboot Fault`) into your discard pile:
+Taking laser damage or factory hazards draws from a shared, shuffled **45-card Mixed Fault Supply** (`30 Glitch · 8 Short Circuit · 4 Feedback Loop · 3 Reboot Fault`) into your discard pile:
 
 - **Glitch** (`glitch`): Return to the Fault supply, reveal the top card of your programming deck, and execute it immediately instead.
-- **Short Circuit** (`short_circuit`): Five distinct compound-move faults (`Move 2 → Turn Left`, `Back 3 → Turn Right`, `Turn Left → Move 2`, `Turn Right → Move 2`, `U-Turn → Move 2`) that jam into Register `R` for the next round. Purgeable for 1E, and cleared back to the Fault supply after running once.
+- **Short Circuit** (`short_circuit`): A class of 8 chaotic multi-step faults (`Runaway Surge: Fwd 5`, `Stutter Step: Fwd 3 → Right → Back 1`, `Transmission Failure: Back 4`, `Wild Swerve: Left → Fwd 3 → Right`, `Spinout: Right → Back 2 → U-Turn`, `Overrev: Fwd 4 → Left`, `Gyro Lock: U-Turn → Fwd 3 → Right`, `Reverse Jolt: Back 2 → Left → Fwd 2`) that jam face-up into Register `R` for the next round so you can plan around them. Purgeable for 1E, and cleared back to the Fault supply after running once.
 - **Reboot Fault** (`reboot_fault`): Return to the Fault supply and immediately Reboot your robot (clear remaining registers this round, move to the Reboot Pad, draw 2 Faults from the Mixed Fault Supply).
 - **Feedback Loop** (`feedback_loop`): Every other active robot within a 3-tile diamond (Manhattan distance ≤ 3) takes 1 Glitch card into discard; return to the Fault supply and execute the top card of your programming deck.
 
@@ -48,7 +48,7 @@ Hosts (and VIP phone players) can toggle **Sabotage Mode** in the lobby (`POST /
 
 ## Big Screen / Stream Mode & Phone Controller Mode (Jackbox-Style)
 
-GOAT supports a shared Big Screen / Stream display paired with private Phone / Second-Screen controllers:
+G.O.A.T. supports a shared Big Screen / Stream display paired with private Phone / Second-Screen controllers:
 
 - **Big Screen / Stream Mode (`mode: "stream"`)**: Launch a host display with no pilot slot required. The display shows a cinema-scale **5-character Join Code**, a scannable **pure-SVG QR Code**, live pilot lock-in status (without exposing private hands), and automatic round playback with laser beams and narration. Supports a configurable **`0–10s` Couch / Stream Delay** (`stream_delay_sec`) so players can look up from their phones before execution starts. The first human pilot to join becomes the **VIP** (`host_id`) and can start the match, manage bots, or trigger a rematch right from their phone.
 - **Phone Controller Mode**: A touch-friendly controller layout tailored for phones and tablets with large robot telemetry, 5 tappable register slots (`R1`–`R5`), card hand selection, Energy actions, lock-in confirmation, and a **Peek Board** dialog to inspect the arena at any time. You can toggle between `Controller` and `Full Board` views from the header.
@@ -67,14 +67,14 @@ GOAT supports a shared Big Screen / Stream display paired with private Phone / S
 
 ## Sound Effects & Licenses
 
-GOAT bundles 15 compact **Ogg Vorbis** (`.ogg`, `158.1 KB` total) sound effects sourced from **Kenney** packs under **CC0 1.0 Universal** (Public Domain). All arena, robot, card, and QR graphics are original procedural SVGs.
+G.O.A.T. bundles 15 compact **Ogg Vorbis** (`.ogg`, `158.1 KB` total) sound effects sourced from **Kenney** packs under **CC0 1.0 Universal** (Public Domain). All arena, robot, card, and QR graphics are original procedural SVGs.
 
 - Machine-readable catalog: [`web/public/sfx/credits.json`](web/public/sfx/credits.json)
 - Full pack sources, license links, and file mapping: [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
 
 ## License
 
-GOAT source code, rules engine, and original SVG graphics are licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE). Third-party CC0 sound effects are documented in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+G.O.A.T. source code, rules engine, and original SVG graphics are licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE). Third-party CC0 sound effects are documented in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
 
 ## Build & Run
 

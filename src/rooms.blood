@@ -158,7 +158,23 @@ priv fn new_human_player(id: u64, name: str, color_id: u64, token: str, now_sec:
     }
 }
 
-priv fn new_bot_player(id: u64, name: str, color_id: u64) -> Player {
+priv fn normalize_bot_skill(raw: str) -> Option<str> {
+    let s = std.text.ascii_lower_str(raw.trim())
+    if s == "rookie" { return .Some("rookie") }
+    if s == "tactician" { return .Some("tactician") }
+    if s == "master" { return .Some("master") }
+    .None
+}
+
+priv fn normalize_bot_aggression(raw: str) -> Option<str> {
+    let s = std.text.ascii_lower_str(raw.trim())
+    if s == "passive" { return .Some("passive") }
+    if s == "balanced" { return .Some("balanced") }
+    if s == "aggressive" { return .Some("aggressive") }
+    .None
+}
+
+priv fn new_bot_player(id: u64, name: str, color_id: u64, skill: str, aggression: str) -> Player {
     Player {
         id: id
         name: name.clone()
@@ -172,6 +188,8 @@ priv fn new_bot_player(id: u64, name: str, color_id: u64) -> Player {
         locked_program: []
         locked: false
         faults_count: 0
+        bot_skill: skill.clone()
+        bot_aggression: aggression.clone()
     }
 }
 
@@ -605,9 +623,13 @@ priv fn lock_player_cards(mut player: Player, card_ids: Vec<u64>) -> Result<(), 
     .Ok(())
 }
 
-// Auto-program a bot safely, pinning jammed registers at their exact slots and filling open slots from hand.
+// Auto-program a bot safely: run optional energy/shutdown actions first, then lock
+// the 5-slot program (which pins jammed registers at their exact slots).
 priv fn lock_bot_program(mut room: GameRoom, bot_idx: u64, bot_id: u64) {
     if room.players[bot_idx].robot.shutdown {
+        return
+    }
+    if prepare_bot_turn(mut room, bot_idx) {
         return
     }
     let picked: Vec<u64> = [0, 0, 0, 0, 0]
@@ -812,6 +834,8 @@ priv fn build_client_view(room: GameRoom, self_id: i64, is_display_host: bool) -
             discard_count: room.players[i].discard.len()
             faults_count: room.players[i].faults_count
             turn_order: rank
+            bot_skill: room.players[i].bot_skill.clone()
+            bot_aggression: room.players[i].bot_aggression.clone()
         })
         if room.players[i].id.to_i64() == self_id {
             for h in 0..room.players[i].hand.len() {
@@ -1103,7 +1127,15 @@ pub fn join_room(mut store: RoomStore, code: str, player_name: str) -> Result<Jo
     result
 }
 
-pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
+pub fn manage_bots_with_config(
+    mut store: RoomStore,
+    code: str,
+    token: str,
+    action: str,
+    player_id: u64,
+    skill: str,
+    aggression: str,
+) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
     let norm = normalize_code(code)
     let .Some(room) = store.rooms.remove(norm.clone()) else {
         return .Err(.NotFound("room not found"))
@@ -1118,24 +1150,66 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
                 if room.players.len() >= 6 {
                     .Err(.Conflict("room is full"))
                 } else {
-                    let bid = room.next_player_id
-                    room.next_player_id += 1
-                    let color = next_free_color(room)
-                    let bot = new_bot_player(bid, bot_name_for_slot(color), color)
-                    room.players.push(move bot)
-                    touch_host_and_player(mut room, auth.0, now_sec)
-                    room.version += 1
-                    .Ok(build_client_view(room, auth.0, auth.1))
-                }
-            } else if action == "remove" {
-                let remove_idx: Option<u64> = .None
-                for i in 0..room.players.len() {
-                    if room.players[i].is_bot {
-                        remove_idx = .Some(i)
+                    let chosen_skill: Result<str, RoomError> = if skill.trim().is_empty() {
+                        .Ok("tactician")
+                    } else {
+                        match normalize_bot_skill(skill) {
+                            .Some(s) => .Ok(s)
+                            .None => .Err(.BadRequest("bot skill must be 'rookie', 'tactician', or 'master'"))
+                        }
+                    }
+                    let chosen_aggr: Result<str, RoomError> = if aggression.trim().is_empty() {
+                        .Ok("balanced")
+                    } else {
+                        match normalize_bot_aggression(aggression) {
+                            .Some(a) => .Ok(a)
+                            .None => .Err(.BadRequest("bot aggression must be 'passive', 'balanced', or 'aggressive'"))
+                        }
+                    }
+                    match chosen_skill {
+                        .Err(err) => .Err(err)
+                        .Ok(sk) => match chosen_aggr {
+                            .Err(err) => .Err(err)
+                            .Ok(ag) => {
+                                let bid = room.next_player_id
+                                room.next_player_id += 1
+                                let color = next_free_color(room)
+                                let bot = new_bot_player(bid, bot_name_for_slot(color), color, sk, ag)
+                                room.players.push(move bot)
+                                touch_host_and_player(mut room, auth.0, now_sec)
+                                room.version += 1
+                                .Ok(build_client_view(room, auth.0, auth.1))
+                            }
+                        }
                     }
                 }
+            } else if action == "remove" {
+                let remove_idx: Option<u64> = if player_id > 0 {
+                    match room_find_player_idx(room, player_id) {
+                        .Some(ri) => {
+                            if room.players[ri].is_bot {
+                                .Some(ri)
+                            } else {
+                                .None
+                            }
+                        }
+                        .None => .None
+                    }
+                } else {
+                    let last_bot: Option<u64> = .None
+                    for i in 0..room.players.len() {
+                        if room.players[i].is_bot {
+                            last_bot = .Some(i)
+                        }
+                    }
+                    last_bot
+                }
                 match remove_idx {
-                    .None => .Err(.Conflict("no bots to remove"))
+                    .None => if player_id > 0 {
+                        .Err(.BadRequest("target bot player not found"))
+                    } else {
+                        .Err(.Conflict("no bots to remove"))
+                    }
                     .Some(ri) => {
                         let _ = room.players.try_remove(ri)
                         touch_host_and_player(mut room, auth.0, now_sec)
@@ -1143,13 +1217,62 @@ pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> 
                         .Ok(build_client_view(room, auth.0, auth.1))
                     }
                 }
+            } else if action == "configure" {
+                if player_id == 0 {
+                    .Err(.BadRequest("player_id is required to configure a bot"))
+                } else {
+                    match room_find_player_idx(room, player_id) {
+                        .None => .Err(.NotFound("bot player not found"))
+                        .Some(bi) => {
+                            if !room.players[bi].is_bot {
+                                .Err(.BadRequest("only bot players can be configured"))
+                            } else {
+                                let has_skill = !skill.trim().is_empty()
+                                let has_aggr = !aggression.trim().is_empty()
+                                if !has_skill && !has_aggr {
+                                    .Err(.BadRequest("provide skill and/or aggression to configure a bot"))
+                                } else {
+                                    let skill_err: Option<RoomError> = .None
+                                    if has_skill {
+                                        match normalize_bot_skill(skill) {
+                                            .Some(s) => { room.players[bi].bot_skill = s }
+                                            .None => { skill_err = .Some(.BadRequest("bot skill must be 'rookie', 'tactician', or 'master'")) }
+                                        }
+                                    }
+                                    if skill_err is .Some(err) {
+                                        .Err(err)
+                                    } else {
+                                        let aggr_err: Option<RoomError> = .None
+                                        if has_aggr {
+                                            match normalize_bot_aggression(aggression) {
+                                                .Some(a) => { room.players[bi].bot_aggression = a }
+                                                .None => { aggr_err = .Some(.BadRequest("bot aggression must be 'passive', 'balanced', or 'aggressive'")) }
+                                            }
+                                        }
+                                        if aggr_err is .Some(err) {
+                                            .Err(err)
+                                        } else {
+                                            touch_host_and_player(mut room, auth.0, now_sec)
+                                            room.version += 1
+                                            .Ok(build_client_view(room, auth.0, auth.1))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
-                .Err(.BadRequest("action must be 'add' or 'remove'"))
+                .Err(.BadRequest("action must be 'add', 'remove', or 'configure'"))
             }
         }
     }
     store.rooms.insert(norm, move room)
     result
+}
+
+pub fn manage_bots(mut store: RoomStore, code: str, token: str, action: str) -> Result<ClientGameView, RoomError> needs { std.sys.Clock } {
+    manage_bots_with_config(mut store, code, token, action, 0, "", "")
 }
 
 pub fn set_board_with_custom(
