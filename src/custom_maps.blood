@@ -3,7 +3,7 @@ namespace goat
 // 5 days in seconds: unused community maps expire after this window.
 pub const CUSTOM_MAP_TTL_SEC: i64 = 432000
 
-const MAP_STRING_PREFIX: str = "GOATMAP1:"
+priv const MAP_STRING_PREFIX: str = "GOATMAP1:"
 
 @derive(std.Json)
 priv struct CustomMapStoreFile {

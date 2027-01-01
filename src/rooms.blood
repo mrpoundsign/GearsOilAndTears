@@ -50,10 +50,7 @@ pub fn RoomStore.new_live() -> RoomStore needs { std.sys.Random } fails { std.os
     for i in 0..raw.len() {
         seed = (seed << 8) | raw[i].to_u64()
     }
-    RoomStore {
-        rooms: std.SecureMap.with_key(key)
-        rng: Rng.new(seed)
-    }
+    RoomStore.new(seed, key)
 }
 
 // ============================================================
